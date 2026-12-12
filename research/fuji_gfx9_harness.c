@@ -607,6 +607,12 @@ void guest_main(void) {
     A7FLColorParams zero = {0, 0, 0, 0, 0};
     int zcurve[5] = {0, 0, 0, 0, 0};
     verify_live_tables(0, &zero, zcurve, "initial Off matches stock 4.04");
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    extern int a7_dial_fixture_test(int (*)(int *));
+    check(a7_dial_fixture_test(call_cs_get1) == 0, "raw dial input, clock and Fn integration");
+    verify_live_tables(0, &zero, zcurve, "input reader restored Standard");
+    put("GFX_DIAL_READER_PASSED: observation, raw key pairs, guards, clock, Fn and stop\n");
+#endif
 #ifdef A7_FL_GFX_DIAL
     dial_flow(&zero, zcurve);
 #endif

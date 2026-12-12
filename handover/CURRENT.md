@@ -3,7 +3,8 @@
 The maintained source is this fork. The original project remains the upstream remote. The fork maintainer owns the GFX changes.
 
 - `main` at `3760db9` preserves the working Fn v4 selector and nine GFX looks on the upstream `5dc649e` base. The source rebuild with matching local inputs reproduced the working module exactly.
-- `feature/gfx-exposure-dial` adds an opt-in selector with simulated input. The dial-off build also reproduced the Fn v4 module exactly. The dial-on ARM flow and simulated cold boot passed, including an explicit refresh after leaving a same-base SD recipe. Host storage and session checks passed with ASan and UBSan.
-- Keep the physical binding disabled pending the [dial observations](../docs/gfx-dial.md#remaining-hardware-work). No hardware validation or deployment was performed for this experiment.
+- `feature/gfx-exposure-dial` includes the 4.04 reader, bounded observation, optional SD export and calibrated selection. Selectors use the Fn path. A private measurement supplies the switch table. No guessed physical positions are shipped.
+- The default Fn build reproduced the working binary exactly. All four build choices passed the ARM flow and simulated cold boot. The reader tests use simulated switch pairs, timers, UI and SD calls. The candidate used a synthetic trace. Host storage and session checks passed with ASan and UBSan.
+- The next step is the [physical observation protocol](../docs/gfx-dial.md#physical-observation-protocol) in an instrumented test session. Confirm thread affinity, mode, fixed ISO, both switch readings and the SD result. No hardware validation or deployment was performed. The working Fn installation cannot record the trace.
 
 Keep private calibration, backups, local build evidence and deployment tools outside the public changes. Release references in the inherited documentation belong to the upstream project.

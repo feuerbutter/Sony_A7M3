@@ -1,6 +1,6 @@
 # GFX looks on the exposure compensation dial
 
-**Experimental, with simulated input.** The selector and Fn integration run in the ARM test environment. No physical dial reader is connected. The default build keeps Fn v4 unchanged.
+**Experimental, awaiting physical measurements.** The optional 4.04 reader samples Sony's two exposure switch inputs and feeds the Fn selector through a locally calibrated table. ARM QEMU runs the reader against simulated inputs. Physical switch values, thread affinity, SD export and actual Live View behaviour remain unverified. The default build keeps Fn v4 unchanged.
 
 ## Dial positions
 
@@ -37,10 +37,38 @@ cc -std=c11 -Wall -Wextra -Werror -Ipayloads research/gfx_dial_test.c payloads/a
 .lab/gfx-dial-test
 ```
 
-For the full offline ARM harness, add `--gfx-dial` to the [Fn v4 build](../research/fuji_gfx9_build.py) with `--fn-creative-style --preview-cycle-ms 50 --preview-temp-style 4`, a local 4.04 userspace tree and prepared private inputs. The build records `dial_input=simulated`, `physical_dial_verified=false` and `flash_ready=false`. The harness checks all positions against the Fn and Creative Look menu values and the preview, Adobe RGB and sRGB tables. It tests settling, missing conditions, saved edits, an imported ACROS variant, Standard restoration and simulated cold boot.
+Run `python3 research/test_gfx_dial_profile.py` for the trace parser tests. They use invented values including a split encoding in which neither switch by itself identifies a position.
 
-## Remaining hardware work
+## Build choices
 
-The [input interface](../payloads/a7-fl-dial.h) expects one coherent reading on the UI thread every 50 ms. A future adapter must confirm the physical position in thirds of a stop, still-photo Manual mode, fixed ISO, idle live view and inactive compensation. Clear the relevant condition if unknown and send a null sample on suspension. A gap longer than 125 ms discards a pending change.
+The [offline build](../research/fuji_gfx9_build.py) uses `--fn-creative-style --preview-cycle-ms 50 --preview-temp-style 4`, the original local 4.04 userspace tree and the private Fn v4 inputs. Choose at most one dial option. None of these commands installs a module.
 
-Before connecting that adapter, verify read-only position observations from −3 through 0 to +3 and back in fixed-ISO Manual. Confirm that the value follows all 19 physical positions even when metered exposure changes. An effective exposure correction or meter reading cannot establish that. Check mode transitions, Auto ISO, menu, playback, half-press, capture and wake separately. The software tests provide no evidence about those physical events.
+| Extra option | Behaviour |
+| --- | --- |
+| None | Original Fn v4. No dial reader or timer. |
+| `--gfx-dial` | Selector with normalized test input. |
+| `--gfx-dial-observe` | Record control readings in RAM for three minutes. The dial cannot change a look. Optional export requires a prepared SD card and a menu action. |
+| `--gfx-dial-trace PATH` | Derive the 19-position table from a private observation. Build an experimental candidate with the reader and selector. No SD export. |
+
+The results retain `physical_dial_verified=false` and `flash_ready=false`. A candidate built with synthetic data is for offline tests only. Never transfer a test profile to a camera.
+
+## Physical observation protocol
+
+This procedure requires an observation build already running in a supervised hardware test. The existing Fn v4 installation cannot record these values. No installer is included.
+
+1. If SD export is wanted, run `python3 research/gfx_dial_profile.py --prepare-card CARD_ROOT` on a computer with the test card mounted. It creates a new `A7DIAL.BIN` marker and refuses an existing file. Use the card in logical drive A. Keep the marker and all readings private.
+2. Set still-photo M, fixed ISO 100 and the physical dial to −3. Start from the first camera menu initialization of the observer session. Close the menu and hold −3 for one second in idle live view. Keep the shutter released.
+3. Advance **one click at a time** to +3, then return one click at a time to −3. Hold each position for about one second, including the endpoints. Go directly to 0 with no intermediate pause, hold, then move to +⅓ and hold. These last two readings check the centre and direction.
+4. Leave the dial parked. In still M, check a half-press and a normal capture separately. A capture will create a photograph on the test card. Check M with Auto ISO, another exposure mode such as A, Menu, Fn, playback and movie mode. Return to idle live view between checks. Give each state at least a second. Finish within three minutes. Also check that changing the metered scene alone leaves the physical switch pair unchanged.
+5. After three minutes, with menu edits saved or cancelled, select the existing **Import from SD card** action. Only the observation build can append readings to the exact empty marker. It leaves unrelated or completed files alone. Without a matching marker the usual import path remains available. The trace contains relative times, switch values, ISO, exposure mode and UI state. It contains no photographs or device identifiers.
+6. On a computer, run `python3 research/gfx_dial_profile.py --rows PATH_TO_A7DIAL.BIN`. Check that the physical order and the labelled modes match the observed sequence. Reject missing, repeated or inconsistent positions. Passing the parser cannot certify which physical mode the operator selected.
+
+For an in-memory diagnostic session, `a7_dial_status()` reports completion, missing input, timer failure, a different callback thread or a full trace. `a7_dial_trace_copy()` returns frozen rows. Each row is 56 bytes. The parser accepts a raw row array or a card recording with its marker and end tag.
+
+## Input and validation limits
+
+The [reader](../payloads/a7-fl-dial-source.c) uses named camera APIs and checks the physical switch pair, mode dial, shutter and view state on both sides of the model queries. ISO comes from the selected camera setting. Metered EV and effective exposure bias are never used as dial positions. Manual mode is identified by both the physical mode and the exposure mode recorded in the controlled sweep.
+
+The [timer](../payloads/a7-fl-dial-service.c) requests a sample every 50 ms on the menu owner's thread. It stops if dispatch runs on a different thread. A gap longer than 125 ms cancels a pending turn. Unknown positions, Auto ISO, held shutter controls, busy views and inconsistent readings disarm the selector. The private table must contain 19 distinct, repeatable switch pairs. A single available switch is acceptable only if it identifies every position by itself.
+
+The ARM tests exercise the real reader, timer logic, decoder, Fn selection and colour tables with simulated camera getters, clock, dispatcher and card. They also cover the original Fn controls, saved edits, a same-base SD recipe, Standard restoration and simulated cold boot. A real body must still confirm timing, all switch states, retained exposure behaviour, preview and capture results, menu priority, and wake behaviour before daily use.

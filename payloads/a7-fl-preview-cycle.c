@@ -11,7 +11,14 @@
 #ifndef A7_FL_PREVIEW_TEMP_STYLE
 #define A7_FL_PREVIEW_TEMP_STYLE 7
 #endif
+#ifdef A7_FL_GFX_DIAL_NATIVE
+#include "a7-fl-dial-source.h"
+#include "a7-fl-dial-profile.h"
+static void *dial_view;
+static a7_dial_lookup dial_lookup;
+#else
 struct stamp {int32_t sec,nsec;};
+#endif
 struct native_api {
     void *(*allocate)(unsigned);
     void *(*parameter)(void *,int);
@@ -136,10 +143,35 @@ static int prepare(uintptr_t base,int (*readable)(void*,uintptr_t,unsigned),void
     extern void cycle_test_bind(struct native_api *);
     cycle_test_bind(&state.n);
 #endif
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    /* Stay on the already-loaded view and the same timer as Fn preview.
+     * An unavailable optional reader must not disable the working preview. */
+    dial_view=open("/usr/lib/viewUnified2.so",6);
+    dial_lookup=symbol;
+#endif
     state.base=base;state.obj=obj;state.timer=manager;state.handle=h;return 0;
 bad:
     close(h);return A7_FL_PREVIEW_LIBRARY;
 }
+#ifdef A7_FL_GFX_DIAL_NATIVE
+void a7_dial_native_begin(uintptr_t base,int (*readable)(void *,uintptr_t,unsigned),void *opaque) {
+    struct a7_dial_reader reader;
+    if(!base || !readable) return;
+    for(unsigned i=0;i<sizeof a7_cycle_view_offsets/sizeof a7_cycle_view_offsets[0];i++) {
+        uintptr_t address=base+a7_cycle_view_offsets[i];
+        if(readable(opaque,address,16)!=1) return;
+        for(unsigned j=0;j<16;j++) if(*(const uint8_t*)(address+j)!=a7_cycle_view_pins[i][j]) return;
+    }
+    if(prepare(base,readable,opaque) ||
+       !a7_dial_bind(&reader,state.handle,dial_view,dial_lookup)) {
+        (void)a7_dial_start(0,0,0);
+        return;
+    }
+    struct a7_dial_clock clock={state.timer,state.n.timer_add,state.n.timer_remove,
+        dial_lookup(state.handle,"clock_gettime"),dial_lookup(state.handle,"pthread_self")};
+    (void)a7_dial_start(&reader,&clock,A7_DIAL_LOCAL_PROFILE);
+}
+#endif
 int a7_fl_preview_request(uintptr_t base,const struct a7_fl_api *api,
                          int (*readable)(void *,uintptr_t,unsigned),void *opaque) {
     if(__atomic_exchange_n(&state.lock,1,__ATOMIC_ACQUIRE))return A7_FL_PREVIEW_CHANGED;

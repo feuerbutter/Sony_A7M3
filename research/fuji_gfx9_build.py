@@ -42,16 +42,31 @@ def main():
     ap.add_argument('--out', type=Path, default=OUT)
     ap.add_argument('--fn-creative-style', action='store_true',
                     help='Enable Creative Style Fn Menu hook (A7_FL_CS_HOOK) and v2 fn locale proofs')
-    ap.add_argument('--gfx-dial', action='store_true',
-                    help='Include the experimental dial selector and simulate physical input in QEMU')
+    dial = ap.add_mutually_exclusive_group()
+    dial.add_argument('--gfx-dial', action='store_true', help='Test the selector with normalized input')
+    dial.add_argument('--gfx-dial-observe', action='store_true',
+                      help='Observe the physical switches in RAM without selecting looks')
+    dial.add_argument('--gfx-dial-trace', type=Path,
+                      help='Build a local candidate from a validated two-way physical sweep')
     ap.add_argument('--preview-cycle-ms', type=int, default=300,
                     help='Preview refresh bounce duration in milliseconds (default 300; e.g. 50 for fast Fn switching)')
     ap.add_argument('--preview-temp-style', type=int, default=7,
                     help='Temporary @M00B #38 Creative Style code during refresh bounce (default 7=Clear; 4=Portrait, 3=Neutral)')
     args = ap.parse_args()
+    native = args.gfx_dial_observe or args.gfx_dial_trace is not None
+    args.gfx_dial = args.gfx_dial or native
     if args.gfx_dial and not args.fn_creative_style:
-        ap.error('--gfx-dial requires --fn-creative-style')
-    if args.gfx_dial and args.out == OUT:
+        ap.error('Dial options require --fn-creative-style')
+    if native:
+        from gfx_dial_profile import header, verify_reader
+        try:
+            dial_header = header(args.gfx_dial_trace.read_bytes() if args.gfx_dial_trace else None)
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+    if native and args.out == OUT:
+        suffix = 'observe' if args.gfx_dial_observe else 'candidate'
+        args.out = ROOT / '.lab' / ('native-module-fuji-gfx9-dial-' + suffix)
+    elif args.gfx_dial and args.out == OUT:
         args.out = ROOT / '.lab/native-module-fuji-gfx9-dial'
     elif args.fn_creative_style and args.out == OUT:
         args.out = ROOT / '.lab/native-module-fuji-gfx9-fn'
@@ -98,6 +113,17 @@ def main():
     view = ELF(args.usr / 'lib/viewUnified2.so')
     if sha(caution.data) != CAUTION_SHA or sha(view.data) != VIEW_SHA:
         raise ValueError('Pinned original 4.04 libraries required')
+    if native:
+        from fuji_gfx9_generate import OBJ_SHA
+        objlib = ELF(args.usr / 'lib/libObj.so')
+        if sha(objlib.data) != OBJ_SHA:
+            raise ValueError('Expected the original 4.04 camera input library')
+        reader_symbols = verify_reader(ROOT, objlib, view)
+        if args.gfx_dial_observe:
+            fs = ELF(args.usr / 'lib/libInfraFsys.so')
+            if not {'pf2_fseek', 'pf2_fwrite'} <= fs.symbols.keys():
+                raise ValueError('Missing SD observation export functions')
+        (out / 'a7-fl-dial-profile.h').write_text(dial_header)
     sections = []
     assembly = '.syntax unified\n'
     for va, size, name in PIECES:
@@ -201,6 +227,11 @@ call_kernel_writer:
     if args.gfx_dial:
         sources.append('payloads/a7-fl-dial.c')
         features.append('GFX_DIAL')
+    if native:
+        sources += ['payloads/a7-fl-dial-source.c', 'payloads/a7-fl-dial-service.c']
+        features.append('GFX_DIAL_NATIVE')
+        if args.gfx_dial_observe:
+            features.append('GFX_DIAL_OBSERVE')
     flags = [
         '-mcpu=cortex-a9', '-marm', '-mfloat-abi=soft', '-mno-unaligned-access',
         '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
@@ -233,6 +264,8 @@ call_kernel_writer:
         raise ValueError('Missing exported a7_fl_install symbol')
     if (' a7_fl_dial_input\n' in syms) != args.gfx_dial:
         raise ValueError('Unexpected dial selector configuration')
+    if (' a7_dial_trace_copy\n' in syms) != native:
+        raise ValueError('Unexpected dial reader configuration')
     print(f'BUILT {target} bytes={target.stat().st_size} sha256={sha(target.read_bytes())}')
 
     # 4. Run ARM QEMU Test 1 (full 9-look live flow) and Test 2 (torn worklog cold boot recovery on GFX ACROS)
@@ -241,6 +274,8 @@ call_kernel_writer:
     q_flags = [*flags, '-DA7_FL_SD_TEST']
     if args.fn_creative_style:
         q_flags.append('-DA7_FL_CS_HOOK_TEST')
+    if native:
+        q_sources.append('research/gfx_dial_fixture.c')
 
     for label, extra, marker in [
         ('flow', [], b'FUJI_GFX9_FLOW_PASSED'),
@@ -261,6 +296,8 @@ call_kernel_writer:
             raise ValueError(f'QEMU {label} test failed')
         if args.gfx_dial and label == 'flow' and b'GFX_DIAL_SIMULATION_PASSED' not in r.stdout:
             raise ValueError('Missing QEMU dial simulation result')
+        if native and label == 'flow' and b'GFX_DIAL_READER_PASSED' not in r.stdout:
+            raise ValueError('Missing QEMU input reader result')
 
     # 5. Run host Clang ASan+UBSan tests with -DA7_FL_FUJI_GFX9
     host_flags = ['-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
@@ -284,6 +321,8 @@ call_kernel_writer:
         'research/fuji_gfx9_build.py', 'research/fuji_gfx9_harness.c', 'research/fuji_gfx9_generate.py',
         'research/native_adjust.h', 'research/native_menu.h', 'research/native_fl_runtime_harness.c',
     })
+    if native:
+        tracked += ['research/gfx_dial_profile.py', 'research/gfx_dial_fixture.c']
     proof = {
         'kind': 'a7m3-fuji-gfx9-module-v2-fn-cs' if args.fn_creative_style else 'a7m3-fuji-gfx9-module-v1',
         'module_sha256': sha(target.read_bytes()),
@@ -324,6 +363,11 @@ call_kernel_writer:
     if args.gfx_dial:
         proof.update(kind='a7m3-fuji-gfx9-fn-dial-simulation', dial_input='simulated',
                      physical_dial_verified=False)
+    if native:
+        mode = 'observe' if args.gfx_dial_observe else 'candidate'
+        proof.update(kind='a7m3-fuji-gfx9-fn-dial-' + mode, dial_input=mode,
+                     dial_test_input='simulated switch cache and timer', dial_reader_symbols=reader_symbols)
+        proof['artifact_sha256']['a7-fl-dial-profile.h'] = sha(dial_header.encode())
     (out / 'proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
     print('FUJI_GFX9_MODULE_VERIFIED', target)
 

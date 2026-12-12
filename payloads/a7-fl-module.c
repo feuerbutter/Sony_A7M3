@@ -16,6 +16,9 @@
 #include "a7-fl-fuji-models.h"
 #ifdef A7_FL_CS_HOOK
 #include "a7-fl-cs-hook.h"
+#ifdef A7_FL_GFX_DIAL_NATIVE
+#include "a7-fl-dial-source.h"
+#endif
 #endif
 #endif
 #endif
@@ -64,6 +67,10 @@ static struct a7_sd_api sd_api;
 static struct a7_sd_list sd_files,sd_scratch;
 static unsigned char sd_bytes[A7_SD_BYTES],sd_expected[A7_SD_BYTES];
 static void *sd_handle;
+#ifdef A7_FL_GFX_DIAL_OBSERVE
+static int (*dial_seek)(void *,long,int);
+static unsigned (*dial_write)(const void *,unsigned,unsigned,void *);
+#endif
 #ifdef A7_FL_SD_TEST
 void a7_fl_sd_test_api(const struct a7_sd_api *api){sd_api=*api;sd_handle=(void*)1;}
 #endif
@@ -712,6 +719,10 @@ static int sd_bind(void){
  sd_api.error=(void*)symbol(h,"pf2_ferror");
  sd_api.drive_info=(void*)symbol(h,"GetDriveInfoFromFindInfo");
  sd_api.mounted=(void*)symbol(h,"Fsys_GetMountDrives");
+#ifdef A7_FL_GFX_DIAL_OBSERVE
+ dial_seek=symbol(h,"pf2_fseek");
+ dial_write=symbol(h,"pf2_fwrite");
+#endif
  if(!sd_api.first||!sd_api.next||!sd_api.open||!sd_api.read||!sd_api.close||
     !sd_api.eof||!sd_api.error||!sd_api.drive_info||!sd_api.mounted){
   ((int(*)(void*))(module.platform.view_base+0x15bf38))(h);return -1;
@@ -770,6 +781,13 @@ static int sd_action(void *unused,int id) {
  (void)unused;
  if(id!=A7_FL_SD_IMPORT_ID||!enter())return 0;
  if(!sd_can_import()||sd_bind())return leave(A7_FL_MODULE_EVENT)==0;
+#ifdef A7_FL_GFX_DIAL_OBSERVE
+ int exported=a7_dial_export(&sd_api,dial_seek,dial_write);
+ if(exported){
+  save_feedback(exported>0?0x0204ef85:0x0204ef87);
+  return leave(exported>0?0:A7_FL_MODULE_EVENT)==0;
+ }
+#endif
  sd_files.count=0;uint32_t mounted=sd_api.mounted();
  for(unsigned drive=0;drive<26;drive++)if(mounted&(1u<<drive)){
   if(a7_sd_list_files(&sd_api,(char)('A'+drive),&sd_scratch))
@@ -836,6 +854,9 @@ static int model_action(void *unused,int id) {
 }
 static int rollback(void) {
     int error=0;
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    a7_dial_stop();
+#endif
 #if defined(A7_FL_FUJI_GFX9) && defined(A7_FL_CS_HOOK)
     (void)a7_fl_cs_hook_detach();
 #endif
@@ -1160,7 +1181,11 @@ int a7_fl_install_prepared(uintptr_t view_base,void *view_manager) {
         module.status.fault=1;return leave(A7_FL_MODULE_NODES);
     }
 #endif
-    module.status.installed=1;return leave(0);
+    module.status.installed=1;
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    a7_dial_native_begin(module.platform.view_base,module.platform.readable,module.platform.opaque);
+#endif
+    return leave(0);
 }
 int a7_fl_confirm(void) {
     if(!enter())return A7_FL_MODULE_BUSY;

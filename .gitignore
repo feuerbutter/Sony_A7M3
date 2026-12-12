@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 .DS_Store
 *.bin
+A7DIAL.BIN
 *.dat
 *.DAT
 *.dmg
