@@ -24,7 +24,8 @@ for arch in arm64 x86_64; do
     xcrun --sdk macosx swiftc -O -swift-version 6 \
         -module-cache-path "$output_dir/module-cache-$arch" \
         -sdk "$sdk_path" -target "$arch-apple-macosx13.0" \
-        "$tool_root/Verifier.swift" "$tool_root/Simulator.swift" "$tool_root/main.swift" \
+        "$tool_root/Verifier.swift" "$tool_root/BatchResults.swift" \
+        "$tool_root/Simulator.swift" "$tool_root/main.swift" \
         -o "$stage_dir/A7M3PackageLibrary-$arch"
 done
 xcrun lipo -create "$stage_dir/A7M3PackageLibrary-arm64" "$stage_dir/A7M3PackageLibrary-x86_64" \

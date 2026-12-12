@@ -102,8 +102,50 @@ enum CheckStatus: String {
 
 struct CheckResult {
     let status: CheckStatus
-    let filename: String
+    let url: URL
     var hash: String? = nil
+    var filename: String { url.lastPathComponent }
+}
+
+struct CheckBatch {
+    struct Group {
+        let status: CheckStatus
+        var files: [CheckResult]
+    }
+
+    private struct Match: Hashable {
+        let status: CheckStatus
+        let hash: String
+    }
+
+    private var nameCounts: [String: Int] = [:]
+    private var matchedGroups: [Match: Int] = [:]
+    private(set) var groups: [Group] = []
+    private(set) var fileCount = 0
+    private(set) var matchedCount = 0
+
+    func folder(for file: CheckResult) -> String? {
+        guard nameCounts[file.filename, default: 0] > 1 else { return nil }
+        return file.url.deletingLastPathComponent().path
+    }
+
+    mutating func append(_ results: [CheckResult]) {
+        for file in results {
+            nameCounts[file.filename, default: 0] += 1
+            fileCount += 1
+            if file.status.matched, let hash = file.hash {
+                matchedCount += 1
+                let match = Match(status: file.status, hash: hash)
+                if let index = matchedGroups[match] {
+                    groups[index].files.append(file)
+                    continue
+                }
+                matchedGroups[match] = groups.count
+            }
+            // Even a fully hashed file stays separate if it failed to match the catalog.
+            groups.append(Group(status: file.status, files: [file]))
+        }
+    }
 }
 
 enum Verifier {
@@ -116,14 +158,17 @@ enum Verifier {
     }
 
     static func check(_ url: URL, as kind: FileKind? = nil) -> CheckResult {
-        let filename = url.lastPathComponent
-        let unreadable = CheckResult(status: .unreadable, filename: filename)
-        let unknown = CheckResult(status: .unknown, filename: filename)
+        check(url, against: kind?.matches ?? FileKind.allCases.flatMap(\.matches))
+    }
+
+    static func check(_ url: URL, against fingerprints: [FileFingerprint]) -> CheckResult {
+        let unreadable = CheckResult(status: .unreadable, url: url)
+        let unknown = CheckResult(status: .unknown, url: url)
         guard url.isFileURL else { return unreadable }
         do {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values.isRegularFile == true, let bytes = values.fileSize else { return unreadable }
-            let candidates = (kind?.matches ?? FileKind.allCases.flatMap(\.matches)).filter { $0.bytes == bytes }
+            let candidates = fingerprints.filter { $0.bytes == bytes }
             guard !candidates.isEmpty else { return unknown }
 
             // Open without following symlinks, then bound the read to the pinned length.
@@ -144,7 +189,7 @@ enum Verifier {
             }
             guard (try handle.read(upToCount: 1))?.isEmpty != false else { return unknown }
             let hash = hex(sha256.finalize())
-            return CheckResult(status: candidates.first { $0.hash == hash }?.status ?? .unknown, filename: filename, hash: hash)
+            return CheckResult(status: candidates.first { $0.hash == hash }?.status ?? .unknown, url: url, hash: hash)
         } catch {
             return unreadable
         }

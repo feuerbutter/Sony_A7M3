@@ -47,7 +47,7 @@ final class LibraryModel: ObservableObject {
     @Published var isPicking = false
     @Published var isExporting = false
     @Published var isChecking = false
-    @Published var results: [CheckResult] = []
+    @Published var batch = CheckBatch()
     @Published var message: String?
     var exportName = ""
     var exportDocument: ArchiveDocument?
@@ -146,8 +146,8 @@ struct LibraryView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    if !model.results.isEmpty {
-                        Button("清空") { model.results.removeAll() }
+                    if model.batch.fileCount > 0 {
+                        Button("清空") { model.batch = CheckBatch() }
                             .disabled(model.isChecking)
                     }
                     Button("添加文件…") { model.isPicking = true }
@@ -155,36 +155,14 @@ struct LibraryView: View {
                 }
                 if model.isChecking {
                     ProgressView("正在校验…").controlSize(.small)
-                } else if !model.results.isEmpty {
-                    Text("已识别 \(model.results.filter { $0.status.matched }.count) / \(model.results.count) 个文件")
-                        .font(.caption)
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(model.results.indices, id: \.self) { index in
-                                resultRow(model.results[index])
-                            }
-                        }
-                    }
-                    .frame(height: min(CGFloat(model.results.count) * 24, 128))
+                } else if model.batch.fileCount > 0 {
+                    BatchResultsView(batch: model.batch)
                 }
             }
             .padding(.vertical, 5)
         } label: {
             Label("批量核对已有文件", systemImage: "doc.text.magnifyingglass")
         }
-    }
-
-    private func resultRow(_ result: CheckResult) -> some View {
-        HStack {
-            Text(result.filename)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-            Spacer()
-            Label(result.status.label, systemImage: result.status.matched ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .foregroundStyle(result.status.matched ? Color.primary : Color.orange)
-        }
-        .font(.callout)
     }
 
     private func export(_ revision: Revision) {
@@ -207,7 +185,7 @@ struct LibraryView: View {
                     return Verifier.check(url)
                 }
             }.value
-            model.results.append(contentsOf: results)
+            model.batch.append(results)
             model.isChecking = false
         }
     }
