@@ -1,8 +1,8 @@
 # Sony α7 III · GFX Creative Look
 
-> **Exposure dial experiment · awaiting native switch measurements.** A [live PC Remote test](docs/gfx-dial.md#live-pc-remote-comparison) found that the exposure reading cannot reliably track the dial in fixed-ISO M. The optional 4.04 reader and selector have passed ARM tests with simulated switch data. The `main` branch preserves working Fn v4.
+> **Exposure dial experiment · hardware test pending.** The [native trial](docs/gfx-dial.md#session-trial) learns all 19 positions in RAM and can switch between Standard and nine GFX looks during the same session. ARM tests use the original 4.04 cache and ISO functions with simulated switch readings. The [PC Remote test](docs/gfx-dial.md#live-pc-remote-comparison) explains why the selector needs physical readings. The `main` branch preserves working Fn v4.
 >
-> **曝光补偿转盘实验** 实机测试发现，在 M 档固定 ISO 时，电脑遥控读取的曝光补偿值无法可靠反映转盘位置。机内读取与切换逻辑已通过模拟测试，尚待实测原始开关信号。原有 Fn v4 保存在主分支。
+> **曝光补偿转盘实验** [机内试用版](docs/gfx-dial.md#session-trial)可在内存中学习 19 个转盘位置，同次开机即可试用标准和九种 GFX 外观。ARM 测试调用了 4.04 原厂按键缓存和 ISO 读取函数，转盘输入仍为模拟数据，尚待实机验证。主分支保留原有 Fn v4。
 
 **This fork preserves the working Fn v4 source for ILCE-7M3 firmware 4.04.** Select Creative Style in Fn to switch between Standard and nine GFX-inspired looks. Standard turns off the GFX treatment. The original menu and release notes below describe [the upstream project](https://github.com/robinshie/Sony_A7M3).
 

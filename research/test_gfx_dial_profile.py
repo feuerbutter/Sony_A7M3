@@ -1,7 +1,7 @@
 """Physical trace format and calibration checks using invented switch values."""
 import unittest
 
-from gfx_dial_profile import MARKER, ROW, UNKNOWN, Row, calibrate, header, read_rows
+from gfx_dial_profile import MARKER, TRIAL_MARKER, ROW, UNKNOWN, Row, calibrate, header, read_rows
 
 
 def sweep():
@@ -29,6 +29,7 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(len(pairs), 19)
         self.assertEqual(context, (32, 1, 1, 4, 7))
         self.assertEqual(header(data), header(data[len(MARKER):-4]))
+        self.assertEqual(header(data), header(TRIAL_MARKER + data[len(MARKER):]))
         self.assertNotIn('local_dial', header(None))
 
     def test_ambiguous_or_reversed_sweeps(self):
@@ -48,9 +49,21 @@ class ProfileTest(unittest.TestCase):
         for idx in range(39, len(rows)):
             with self.subTest(index=idx), self.assertRaises(ValueError):
                 calibrate(rows[:idx] + rows[idx + 1:])
-        for data in (MARKER, encode(rows)[:-4], encode(rows)[1:], encode(rows[::-1])):
+        for data in (MARKER, TRIAL_MARKER, encode(rows)[:-4], encode(rows)[1:], encode(rows[::-1])):
             with self.assertRaises(ValueError):
                 header(data)
+
+    def test_controls_must_follow_the_sweep_with_parked_dial(self):
+        rows = sweep()
+        for index in (39, 40, -2, -1):
+            with self.subTest(row=index), self.assertRaises(ValueError):
+                changed = rows.copy()
+                changed[index] = changed[index]._replace(first=99)
+                calibrate(changed)
+        with self.assertRaisesRegex(ValueError, 'Missing menu'):
+            calibrate([rows[41]] + rows[:41] + rows[42:])
+        with self.assertRaises(ValueError):
+            calibrate([r._replace(iso_code=58) for r in rows[:39]] + rows[39:])
 
     def test_single_available_switch(self):
         rows = [r._replace(first=10 * r.first + r.second, second=UNKNOWN) for r in sweep()]

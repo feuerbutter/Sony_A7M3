@@ -34,6 +34,32 @@ def run(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
+def dial_guest_sections(obj, view, out, sections):
+    """Keep the original 4.04 read-only getters in the private QEMU guest only."""
+    asm = ''
+    getters = [
+        ('dial_cache', obj, '_ZN10InfraInput20GetPhyKeyStatusCacheEiP21_InfraInputPhyKeyData'),
+        ('dial_numeric', view, '_ZN14CmnViewIsoUtil11getISOtoIntEi'),
+        ('dial_auto', view, '_ZN14CmnViewIsoUtil9isAutoActEi'),
+    ]
+    for label, lib, name in getters:
+        sym = lib.symbols[name]
+        addr = sym['value'] & ~1
+        (out / (label + '.bin')).write_bytes(lib.read(addr, sym['size']))
+        sections.append((BASE + addr, label))
+        asm += (f'.section .{label},"ax"\n.global {label}\n.thumb\n.thumb_func\n'
+                f'{label}: .incbin "{label}.bin"\n')
+    # The cache getter calls a binary search. The ISO converter reads a table
+    # of 60 (code, ISO) pairs through one relocated data pointer.
+    (out / 'dial_find.bin').write_bytes(obj.read(0x884550, 0x3c))
+    slot = 0x8e8c6c
+    (out / 'dial_scale.bin').write_bytes(view.read(view.word(slot), 60 * 8))
+    sections.extend([(BASE + 0x884550, 'dial_find'), (BASE + slot, 'dial_scale_ptr')])
+    return asm + ('.section .dial_find,"ax"\n.incbin "dial_find.bin"\n'
+                  '.section .dial_scale_ptr,"a"\n.word dial_scale\n'
+                  '.section .rodata,"a"\n.balign 4\ndial_scale: .incbin "dial_scale.bin"\n')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--usr', type=Path, required=True)
@@ -46,6 +72,8 @@ def main():
     dial.add_argument('--gfx-dial', action='store_true', help='Test the selector with normalized input')
     dial.add_argument('--gfx-dial-observe', action='store_true',
                       help='Observe the physical switches in RAM without selecting looks')
+    dial.add_argument('--gfx-dial-trial', action='store_true',
+                      help='Allow a session-only trial after a measured sweep and explicit trial export')
     dial.add_argument('--gfx-dial-trace', type=Path,
                       help='Build a local candidate from a validated two-way physical sweep')
     ap.add_argument('--preview-cycle-ms', type=int, default=300,
@@ -53,7 +81,11 @@ def main():
     ap.add_argument('--preview-temp-style', type=int, default=7,
                     help='Temporary @M00B #38 Creative Style code during refresh bounce (default 7=Clear; 4=Portrait, 3=Neutral)')
     args = ap.parse_args()
-    native = args.gfx_dial_observe or args.gfx_dial_trace is not None
+    observe = args.gfx_dial_observe or args.gfx_dial_trial
+    native = observe or args.gfx_dial_trace is not None
+    mode = 'candidate'
+    if observe:
+        mode = 'trial' if args.gfx_dial_trial else 'observe'
     args.gfx_dial = args.gfx_dial or native
     if args.gfx_dial and not args.fn_creative_style:
         ap.error('Dial options require --fn-creative-style')
@@ -64,8 +96,7 @@ def main():
         except (OSError, ValueError) as exc:
             ap.error(str(exc))
     if native and args.out == OUT:
-        suffix = 'observe' if args.gfx_dial_observe else 'candidate'
-        args.out = ROOT / '.lab' / ('native-module-fuji-gfx9-dial-' + suffix)
+        args.out = ROOT / '.lab' / ('native-module-fuji-gfx9-dial-' + mode)
     elif args.gfx_dial and args.out == OUT:
         args.out = ROOT / '.lab/native-module-fuji-gfx9-dial'
     elif args.fn_creative_style and args.out == OUT:
@@ -119,13 +150,15 @@ def main():
         if sha(objlib.data) != OBJ_SHA:
             raise ValueError('Expected the original 4.04 camera input library')
         reader_symbols = verify_reader(ROOT, objlib, view)
-        if args.gfx_dial_observe:
+        if observe:
             fs = ELF(args.usr / 'lib/libInfraFsys.so')
             if not {'pf2_fseek', 'pf2_fwrite'} <= fs.symbols.keys():
                 raise ValueError('Missing SD observation export functions')
         (out / 'a7-fl-dial-profile.h').write_text(dial_header)
     sections = []
     assembly = '.syntax unified\n'
+    if native:
+        assembly += dial_guest_sections(objlib, view, out, sections)
     for va, size, name in PIECES:
         raw = caution.read(va, size)
         name = 'adjust_' + name
@@ -230,8 +263,11 @@ call_kernel_writer:
     if native:
         sources += ['payloads/a7-fl-dial-source.c', 'payloads/a7-fl-dial-service.c']
         features.append('GFX_DIAL_NATIVE')
-        if args.gfx_dial_observe:
+        if observe:
             features.append('GFX_DIAL_OBSERVE')
+        if args.gfx_dial_trial:
+            features.append('GFX_DIAL_TRIAL')
+            sources.append('payloads/a7-fl-dial-learn.c')
     flags = [
         '-mcpu=cortex-a9', '-marm', '-mfloat-abi=soft', '-mno-unaligned-access',
         '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
@@ -266,6 +302,8 @@ call_kernel_writer:
         raise ValueError('Unexpected dial selector configuration')
     if (' a7_dial_trace_copy\n' in syms) != native:
         raise ValueError('Unexpected dial reader configuration')
+    if (' a7_dial_learn\n' in syms) != args.gfx_dial_trial:
+        raise ValueError('Unexpected session calibration configuration')
     print(f'BUILT {target} bytes={target.stat().st_size} sha256={sha(target.read_bytes())}')
 
     # 4. Run ARM QEMU Test 1 (full 9-look live flow) and Test 2 (torn worklog cold boot recovery on GFX ACROS)
@@ -290,6 +328,21 @@ call_kernel_writer:
                  '-serial', 'stdio', '-semihosting-config', 'enable=on,target=native',
                  '-device', f'loader,file={elf_path},cpu-num=0'], capture_output=True, timeout=45)
         log = r.stdout + r.stderr
+        if observe and label == 'flow' and b'FAIL' not in log:
+            # Use the bytes the ARM observer actually exported, not rows
+            # synthesized by the Python decoder. No camera is attached to QEMU.
+            from gfx_dial_profile import MARKER, TRIAL_MARKER, calibrate, read_rows
+            match = re.search(rb'^DIAL_TEST_CARD ([0-9a-f]+)\r?$', log, re.M)
+            if not match:
+                raise ValueError('Missing simulated observation export')
+            card = bytes.fromhex(match[1].decode())
+            if not card.startswith(TRIAL_MARKER if args.gfx_dial_trial else MARKER):
+                raise ValueError('Wrong marker on simulated card')
+            positions, context = calibrate(read_rows(card))
+            if positions != [((i * 13 + 7) % 5, i // 5) for i in range(19)] or context != (37, 0, 0, 4, 9):
+                raise ValueError('The exported trace lost the switch order or idle context')
+            (out / 'simulated-switches.bin').write_bytes(card)
+            log = log[:match.start()] + b'GFX_DIAL_EXPORT_PASSED: ARM to host, 19 positions' + log[match.end():]
         (out / f'qemu-{label}.log').write_bytes(log)
         print(log.decode(errors='replace'), end='')
         if b'FAIL' in log or marker not in r.stdout:
@@ -298,6 +351,8 @@ call_kernel_writer:
             raise ValueError('Missing QEMU dial simulation result')
         if native and label == 'flow' and b'GFX_DIAL_READER_PASSED' not in r.stdout:
             raise ValueError('Missing QEMU input reader result')
+        if args.gfx_dial_trial and label == 'flow' and b'GFX_DIAL_TRIAL_PASSED' not in r.stdout:
+            raise ValueError('Missing QEMU trial result')
 
     # 5. Run host Clang ASan+UBSan tests with -DA7_FL_FUJI_GFX9
     host_flags = ['-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
@@ -364,10 +419,12 @@ call_kernel_writer:
         proof.update(kind='a7m3-fuji-gfx9-fn-dial-simulation', dial_input='simulated',
                      physical_dial_verified=False)
     if native:
-        mode = 'observe' if args.gfx_dial_observe else 'candidate'
         proof.update(kind='a7m3-fuji-gfx9-fn-dial-' + mode, dial_input=mode,
-                     dial_test_input='simulated switch cache and timer', dial_reader_symbols=reader_symbols)
+                     dial_test_input='4.04 getters with simulated switch data, UI and timer',
+                     dial_reader_symbols=reader_symbols, session_trial=bool(args.gfx_dial_trial))
         proof['artifact_sha256']['a7-fl-dial-profile.h'] = sha(dial_header.encode())
+        if observe:
+            proof['artifact_sha256']['simulated-switches.bin'] = sha(card)
     (out / 'proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
     print('FUJI_GFX9_MODULE_VERIFIED', target)
 

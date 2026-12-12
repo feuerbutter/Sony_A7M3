@@ -1,6 +1,6 @@
 # GFX looks on the exposure compensation dial
 
-**Experimental, awaiting physical measurements.** The optional 4.04 reader samples Sony's two exposure switch inputs and feeds the Fn selector through a locally calibrated table. ARM QEMU runs the reader against simulated inputs. Physical switch values, thread affinity, SD export and actual Live View behaviour remain unverified. The default build keeps Fn v4 unchanged.
+**Experimental, awaiting physical measurements.** The optional 4.04 reader samples Sony's two exposure switch inputs. The [session trial](#session-trial) can learn their positions and use the Fn selector in a single supervised session. Physical switch values, thread affinity, SD export and actual Live View behaviour remain unverified. The default build keeps Fn v4 unchanged.
 
 ## Dial positions
 
@@ -48,9 +48,24 @@ The [offline build](../research/fuji_gfx9_build.py) uses `--fn-creative-style --
 | None | Original Fn v4. No dial reader or timer. |
 | `--gfx-dial` | Selector with normalized test input. |
 | `--gfx-dial-observe` | Record control readings in RAM for three minutes. The dial cannot change a look. Optional export requires a prepared SD card and a menu action. |
+| `--gfx-dial-trial` | Start in observation mode. A separate opt-in marker, successful export and valid sweep allow temporary selection in the same session. |
 | `--gfx-dial-trace PATH` | Derive the 19-position table from a private observation. Build an experimental candidate with the reader and selector. No SD export. |
 
 The results retain `physical_dial_verified=false` and `flash_ready=false`. A candidate built with synthetic data is for offline tests only. Never transfer a test profile to a camera.
+
+## Session trial
+
+This build is for a supervised hardware test where the operator can independently verify stills M and ISO 100. **Fn v4 cannot run this trial by reading a card.** The [learner](../payloads/a7-fl-dial-learn.c) uses only the switch values observed in RAM during this session. No switch codes are inferred from exposure compensation or imported from the card.
+
+| Marker prepared on a fresh test card | Observation build | Trial build |
+| --- | --- | --- |
+| `--prepare-card` | Export only | Export only |
+| `--prepare-trial-card` | Ignored | Export, then start selection only if calibration passes |
+| No marker, unrelated contents or previous recording | Ordinary recipe import remains available | Ordinary recipe import remains available |
+
+The trial requires a complete round trip, a centre and direction check, and the subsequent controls described below. A repeated position, a missing reverse step or a change in the parked pair during a stable live-view control rejects calibration. A failed export or close leaves selection disabled. An invalid sweep can still produce a completed trace for diagnosis.
+
+The first eligible reading after closing the menu sets the baseline without selecting a look. In a supervised trial, move from the final +⅓ position to 0 for Standard, then try +⅓ for ETERNA and −⅓ for ACROS. Verify Fn agrees and automatic exposure modes remain unaffected. The mapping expires when the session ends. **A selected look can persist** because selection uses the usual Fn preference path. Select Standard before ending the trial if desired.
 
 ## Live PC Remote comparison
 
@@ -70,13 +85,13 @@ The first +1 EV report arrived as the camera left M. On returning to M, the firs
 
 ## Physical observation protocol
 
-This procedure requires an observation build already running in a supervised hardware test. The existing Fn v4 installation cannot record these values. No installer is included.
+This procedure requires the observation or trial build already running in a supervised hardware test. No installer is included. Start with observation only to check the physical readings and controls.
 
-1. If SD export is wanted, run `python3 research/gfx_dial_profile.py --prepare-card CARD_ROOT` on a computer with the test card mounted. It creates a new `A7DIAL.BIN` marker and refuses an existing file. Use the card in logical drive A. Keep the marker and all readings private.
+1. For export only, run `python3 research/gfx_dial_profile.py --prepare-card CARD_ROOT` on a computer with a test card mounted. For a supervised selection trial, use `--prepare-trial-card` instead. Both create a new `A7DIAL.BIN` marker and refuse an existing file. Use the card in logical drive A. Keep the marker and all readings private.
 2. Set still-photo M, fixed ISO 100 and the physical dial to −3. Start from the first camera menu initialization of the observer session. Close the menu and hold −3 for one second in idle live view. Keep the shutter released.
 3. Advance **one click at a time** to +3, then return one click at a time to −3. Hold each position for about one second, including the endpoints. Go directly to 0 with no intermediate pause, hold, then move to +⅓ and hold. These last two readings check the centre and direction.
-4. Leave the dial parked. In still M, check a half-press and a normal capture separately. A capture will create a photograph on the test card. Check M with Auto ISO, another exposure mode such as A, Menu, Fn, playback and movie mode. Return to idle live view between checks. Give each state at least a second. Finish within three minutes. Also check that changing the metered scene alone leaves the physical switch pair unchanged.
-5. After three minutes, with menu edits saved or cancelled, select the existing **Import from SD card** action. Only the observation build can append readings to the exact empty marker. It leaves unrelated or completed files alone. Without a matching marker the usual import path remains available. The trace contains relative times, switch values, ISO, exposure mode and UI state. It contains no photographs or device identifiers.
+4. Leave the dial parked at **+⅓** for the rest of the recording. In still M, check a half-press and a normal capture separately. A capture will create a photograph on the test card. Check M with Auto ISO, another exposure mode such as A, Menu, Fn, playback and movie mode. Return to idle stills M at ISO 100 between checks. Give each state at least a second. Finish within three minutes. Also check that changing the metered scene alone leaves the physical switch pair unchanged.
+5. After three minutes, with menu edits saved or cancelled, select **Import from SD card**. Only a matching empty marker permits export. The recording contains relative times, switch values, ISO, exposure mode and UI state. It contains no photographs or device identifiers. A trial can begin only after the file closes successfully.
 6. On a computer, run `python3 research/gfx_dial_profile.py --rows PATH_TO_A7DIAL.BIN`. Check that the physical order and the labelled modes match the observed sequence. Reject missing, repeated or inconsistent positions. Passing the parser cannot certify which physical mode the operator selected.
 
 For an in-memory diagnostic session, `a7_dial_status()` reports completion, missing input, timer failure, a different callback thread or a full trace. `a7_dial_trace_copy()` returns frozen rows. Each row is 56 bytes. The parser accepts a raw row array or a card recording with its marker and end tag.
@@ -87,4 +102,6 @@ The [reader](../payloads/a7-fl-dial-source.c) uses named camera APIs and checks 
 
 The [timer](../payloads/a7-fl-dial-service.c) requests a sample every 50 ms on the menu owner's thread. It stops if dispatch runs on a different thread. A gap longer than 125 ms cancels a pending turn. Unknown positions, Auto ISO, held shutter controls, busy views and inconsistent readings disarm the selector. The private table must contain 19 distinct, repeatable switch pairs. A single available switch is acceptable only if it identifies every position by itself.
 
-The ARM tests exercise the real reader, timer logic, decoder, Fn selection and colour tables with simulated camera getters, clock, dispatcher and card. They also cover the original Fn controls, saved edits, a same-base SD recipe, Standard restoration and simulated cold boot. A real body must still confirm timing, all switch states, retained exposure behaviour, preview and capture results, menu priority, and wake behaviour before daily use.
+The private ARM guest executes the original 4.04 key cache lookup, ISO conversion and Auto ISO check. The key records, model responses, view state, dispatcher, clock and SD card are simulated. A three-minute virtual sweep passes through the menu export and the desktop parser. The test checks Fn, menu, preview, sRGB and Adobe RGB tables in both directions. The exported `simulated-switches.bin` is a test fixture only.
+
+The observation clock and the mode labels still need independent hardware checks. The software can confirm a repeatable baseline and a change of mode, but it cannot prove which mode the operator selected for the sweep. A real body must also confirm timing, all switch states, retained exposure behaviour, preview and capture results, menu priority and wake behaviour before daily use.

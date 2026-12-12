@@ -73,6 +73,13 @@ static unsigned (*dial_write)(const void *,unsigned,unsigned,void *);
 #endif
 #ifdef A7_FL_SD_TEST
 void a7_fl_sd_test_api(const struct a7_sd_api *api){sd_api=*api;sd_handle=(void*)1;}
+#ifdef A7_FL_GFX_DIAL_OBSERVE
+void a7_fl_sd_test_writer(int (*seek)(void *,long,int),
+                          unsigned (*write)(const void *,unsigned,unsigned,void *)) {
+    dial_seek = seek;
+    dial_write = write;
+}
+#endif
 #endif
 #endif
 #ifdef A7_FL_CAPTURE_LOOK

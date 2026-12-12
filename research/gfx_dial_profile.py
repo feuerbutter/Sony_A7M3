@@ -34,13 +34,16 @@ class Row(NamedTuple):
 ROW = struct.Struct('<3I10iI')
 UNKNOWN = 2**31 - 1
 MARKER = b'A7 GFX dial observation v1\n'
+TRIAL_MARKER = b'A7 GFX dial trial start v1\n'
 
 
 def read_rows(data):
-    if data.startswith(MARKER):
-        if not data.endswith(b'END1'):
-            raise ValueError('The card marker does not contain a finished observation')
-        data = data[len(MARKER):-4]
+    for marker in (MARKER, TRIAL_MARKER):
+        if data.startswith(marker):
+            if not data.endswith(b'END1'):
+                raise ValueError('The card marker does not contain a finished observation')
+            data = data[len(marker):-4]
+            break
     if not data or len(data) % ROW.size or len(data) > 256 * ROW.size:
         raise ValueError('Expected 1 to 256 complete dial trace rows')
     rows = [Row(*values) for values in ROW.iter_unpack(data)]
@@ -57,12 +60,17 @@ def read_rows(data):
 def calibrate(rows):
     # The two extra holds after the sweep check the centre and the positive
     # direction independently. Both ends of the sweep are captured once.
-    holds = [r for r in rows if r.samples >= 5 and r.end - r.start >= 250]
+    def stable(r):
+        return r.samples >= 5 and r.end - r.start >= 250
+
+    indices = [i for i, r in enumerate(rows) if stable(r)]
+    holds = [rows[i] for i in indices]
     matches = []
     for start in range(len(holds) - 38):
         sweep = holds[start:start + 39]
         base = sweep[0]
         if (UNKNOWN in base.context or base.exposure <= 0 or base.layer < 0 or
+                base.iso_code not in (11, 59) or
                 any(r.context != base.context or r.blocked or r.automatic or
                     r.iso != 100 or r.iso_code != base.iso_code for r in sweep)):
             continue
@@ -73,24 +81,30 @@ def calibrate(rows):
             continue
         if [r.pair for r in sweep[19:]] != pairs[17::-1] + pairs[9:11]:
             continue
-        matches.append((pairs, base))
+        matches.append((pairs, base, indices[start + 38] + 1))
     if len(matches) != 1:
         raise ValueError('Need one repeatable M / ISO 100 sweep from -3 to +3 and back, then 0 and +1 click')
-    positions, base = matches[0]
-    idle = [r for r in holds if r.context == base.context and not r.blocked]
+    positions, base, after = matches[0]
+    controls = rows[after:]
+    live = [r for r in controls if stable(r) and not r.blocked]
+    if any(r.pair != positions[10] for r in live):
+        raise ValueError('The switch pair changed during the parked +1 click controls')
+    idle = [r for r in live if r.context == base.context]
     if not any(r.automatic == 1 and r.iso_code in (0, 58) for r in idle):
         raise ValueError('Missing M / Auto ISO control')
     if not any(r.mode != base.mode and r.exposure != base.exposure and
-               UNKNOWN not in r.context and not r.blocked for r in holds):
+               UNKNOWN not in r.context and r.layer >= 0 and r.lock == base.lock and
+               r.capture == base.capture for r in live):
         raise ValueError('Missing other exposure mode control')
     for bit, name in [(1, 'menu'), (2, 'Fn'), (8, 'playback'), (16, 'movie')]:
-        if not any(r.blocked & bit for r in rows):
+        if not any(r.blocked & bit for r in controls):
             raise ValueError('Missing ' + name + ' control')
     if not any(r.mode == base.mode and r.lock not in (UNKNOWN, base.lock) and
-               r.capture == base.capture for r in rows):
+               r.capture == base.capture and not r.blocked and r.pair == positions[10]
+               for r in controls):
         raise ValueError('Missing half-press control')
     if not any(r.mode == base.mode and r.capture not in (UNKNOWN, base.capture)
-               and r.blocked & 64 for r in rows):
+               and r.blocked & 64 and r.pair == positions[10] for r in controls):
         raise ValueError('Missing active shutter control')
     return positions, base.context
 
@@ -133,17 +147,21 @@ def verify_reader(root, obj, view):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('trace', type=Path, nargs='?')
-    ap.add_argument('--prepare-card', type=Path, metavar='DIRECTORY',
-                    help='Create an opt-in marker in a card root. Refuse an existing file.')
+    action = ap.add_mutually_exclusive_group()
+    action.add_argument('--prepare-card', type=Path, metavar='DIRECTORY',
+                        help='Create an observation-only marker. Refuse an existing file.')
+    action.add_argument('--prepare-trial-card', type=Path, metavar='DIRECTORY',
+                        help='Opt into temporary look selection after a valid trial export.')
     ap.add_argument('--rows', action='store_true', help='Print relative time and raw control readings')
     args = ap.parse_args()
     try:
-        if bool(args.trace) == bool(args.prepare_card):
-            ap.error('Choose an observation file or --prepare-card DIRECTORY')
-        if args.prepare_card:
-            target = args.prepare_card / 'A7DIAL.BIN'
+        root = args.prepare_card or args.prepare_trial_card
+        if bool(args.trace) == bool(root):
+            ap.error('Choose an observation file or one card preparation option')
+        if root:
+            target = root / 'A7DIAL.BIN'
             with target.open('xb') as output:
-                output.write(MARKER)
+                output.write(TRIAL_MARKER if args.prepare_trial_card else MARKER)
             print('Created', target)
             return
         rows = read_rows(args.trace.read_bytes())

@@ -136,11 +136,28 @@ int a7_dial_trace_copy(struct a7_dial_row *out, unsigned capacity) {
 #ifdef A7_FL_GFX_DIAL_OBSERVE
 #include "a7-fl-sd-files.h"
 
+#ifdef A7_FL_GFX_DIAL_TRIAL
+static int start_trial(void) {
+    if (service.state != A7_DIAL_COMPLETE || service.clock.thread() != service.owner ||
+        !a7_dial_learn(service.rows, service.count, &service.profile)) return -1;
+    /* Start disarmed. Menu exit and the first stable live-view reading are
+     * never instructions to change the current Fn selection. */
+    a7_fl_dial_input(0);
+    service.state = A7_DIAL_RUNNING;
+    schedule();
+    return service.state == A7_DIAL_RUNNING ? 1 : -1;
+}
+#endif
+
 /* Only an explicit SD menu action can export. The card must already carry the
  * exact opt-in marker with no data after it. Never create or truncate files. */
 int a7_dial_export(const struct a7_sd_api *sd, int (*seek)(void *,long,int),
                    unsigned (*write)(const void *,unsigned,unsigned,void *)) {
     static const char marker[] = "A7 GFX dial observation v1\n";
+#ifdef A7_FL_GFX_DIAL_TRIAL
+    static const char trial[] = "A7 GFX dial trial start v1\n";
+    _Static_assert(sizeof marker == sizeof trial, "marker length");
+#endif
     if (service.state != A7_DIAL_COMPLETE || !service.count || !seek || !write ||
         !(sd->mounted() & 1u)) return 0;
     union { uint64_t align; unsigned char info[2088]; } entry;
@@ -155,7 +172,14 @@ int a7_dial_export(const struct a7_sd_api *sd, int (*seek)(void *,long,int),
     unsigned n = sd->read(prefix, 1, sizeof prefix, file);
     int error = sd->error(file);
     int match = n == sizeof marker - 1 && sd->eof(file) == 1 && (!error || error == 8);
+#ifdef A7_FL_GFX_DIAL_TRIAL
+    int requested = match;
+    for (unsigned i = 0; requested && i < n; ++i) requested = prefix[i] == trial[i];
+#endif
     for (unsigned i = 0; match && i < n; ++i) match = prefix[i] == marker[i];
+#ifdef A7_FL_GFX_DIAL_TRIAL
+    match |= requested;
+#endif
     int rc = 0;
     if (match) {
         unsigned bytes = service.count * sizeof service.rows[0];
@@ -163,6 +187,11 @@ int a7_dial_export(const struct a7_sd_api *sd, int (*seek)(void *,long,int),
              write("END1", 1, 4, file) == 4 ? 1 : -1;
     }
     if (sd->close(file) && rc) rc = -1;
+#ifdef A7_FL_GFX_DIAL_TRIAL
+    /* A marker only grants consent. No profile or executable data is read
+     * from the card. Even rejected calibrations retain their measurements. */
+    if (rc == 1 && requested) return start_trial();
+#endif
     return rc;
 }
 #endif

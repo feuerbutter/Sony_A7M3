@@ -290,6 +290,16 @@ static int mock_identity(void *o) { (void)o; return 1; }
 static int mock_event(void *o, enum a7_fl_platform_event e) { (void)o; (void)e; return event_ok; }
 static int mock_readable(void *o, uintptr_t p, unsigned n) { (void)o; return p != 0 && n > 0; }
 
+#if !defined(A7_FL_TEST_FUJI9_COLD_BOOT) || defined(A7_FL_GFX_DIAL_OBSERVE)
+void fixture_sd_action(void) {
+    *(uint32_t *)(action_view + 0x130) = 1;
+    *(uintptr_t *)(action_view + 0x150) = (uintptr_t)manager_words;
+    *(int *)(action_view + 0x158) = 7;
+    action_selected = parent.children[4];
+    original_action(action_view);
+}
+#endif
+
 #ifndef A7_FL_TEST_FUJI9_COLD_BOOT
 /* SD card mock for testing import on top of the 3 auto-seeded GFX looks */
 static const char sd_recipe_json[] = "{\"format\":\"A7FL-LOOK/1\",\"id\":\"gfx-acros-punch\",\"name\":\"ACROS Punch\",\"base\":\"FL9\",\"parameters\":{\"contrast\":5,\"highlights\":2,\"shadows\":-3,\"fade\":1,\"saturation\":0,\"sharpness\":0,\"sharpness_range\":3,\"clarity\":0,\"grain\":0,\"halation\":0,\"black\":-2,\"curve_shadow\":-1,\"midtone\":1,\"curve_highlight\":2,\"white\":1,\"vignette\":0}}";
@@ -407,6 +417,17 @@ static void setup_backup_tables(const uint8_t *t0, const uint8_t *t1, const uint
 }
 
 #if defined(A7_FL_GFX_DIAL) && !defined(A7_FL_TEST_FUJI9_COLD_BOOT)
+#ifdef A7_FL_GFX_DIAL_NATIVE
+static int native_dial_selection(int *slot) {
+    const A7FLColorParams zero = {0};
+    const int curve[5] = {0};
+    int menu = -1;
+    if (!call_cs_get1(slot) || *slot < 0 || *slot > 9 ||
+        !get_value(0x7000, &menu) || menu != *slot) return 0;
+    verify_live_tables((unsigned)*slot, &zero, curve, "raw switches update preview and capture tables");
+    return !a7_fl_status()->dirty && !a7_fl_status()->fault;
+}
+#endif
 static const unsigned eligible = A7_DIAL_POSITION_VALID | A7_DIAL_STILL_M |
     A7_DIAL_FIXED_ISO | A7_DIAL_EV_INACTIVE | A7_DIAL_IDLE_LIVE_VIEW;
 static uint32_t dial_ms;
@@ -608,10 +629,15 @@ void guest_main(void) {
     int zcurve[5] = {0, 0, 0, 0, 0};
     verify_live_tables(0, &zero, zcurve, "initial Off matches stock 4.04");
 #ifdef A7_FL_GFX_DIAL_NATIVE
-    extern int a7_dial_fixture_test(int (*)(int *));
-    check(a7_dial_fixture_test(call_cs_get1) == 0, "raw dial input, clock and Fn integration");
+    extern int a7_dial_fixture_test(int (*)(int *), void (*)(const char *));
+    int failure_line = a7_dial_fixture_test(native_dial_selection, put);
+    if (failure_line) {
+        char line[4] = {'0' + failure_line / 100, '0' + failure_line / 10 % 10, '0' + failure_line % 10, 0};
+        put("Dial fixture line "); put(line); put("\n");
+    }
+    check(!failure_line, "raw dial input, clock and Fn integration");
     verify_live_tables(0, &zero, zcurve, "input reader restored Standard");
-    put("GFX_DIAL_READER_PASSED: observation, raw key pairs, guards, clock, Fn and stop\n");
+    put("GFX_DIAL_READER_PASSED: 4.04 cache and ISO getters, simulated keys, clock, Fn and stop\n");
 #endif
 #ifdef A7_FL_GFX_DIAL
     dial_flow(&zero, zcurve);
@@ -657,11 +683,7 @@ void guest_main(void) {
     /* Test SD card import using base FL9 (ACROS) into slot 10 without disturbing slots 7..9 */
     struct a7_sd_api fs = {sd_first, sd_next, sd_open, sd_read_f, sd_close, sd_eof, sd_err, sd_drive, sd_mounted};
     a7_fl_sd_test_api(&fs);
-    *(uint32_t *)(action_view + 0x130) = 1;
-    *(uintptr_t *)(action_view + 0x150) = (uintptr_t)manager_words;
-    *(int *)(action_view + 0x158) = 7;
-    action_selected = parent.children[4];
-    original_action(action_view);
+    fixture_sd_action();
     check(dialog_commit && sd_file_count == 1 && sd_select_cb(0) == 0 && confirm_dialog() == 0, "import FL9-based SD recipe");
     check(look->children[0]->children[0]->count == 11, "mode selector grew to 11");
     check(str_eq(custom_names(A7_FL_CUSTOM_TITLE_FIRST + 3), "ACROS Punch"), "imported slot 10 name");
