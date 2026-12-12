@@ -5,6 +5,12 @@
  */
 #include "a7-fl-preview-cycle.h"
 #include "a7-fl-preview-cycle-pins.h"
+#ifndef A7_FL_PREVIEW_CYCLE_NS
+#define A7_FL_PREVIEW_CYCLE_NS 300000000
+#endif
+#ifndef A7_FL_PREVIEW_TEMP_STYLE
+#define A7_FL_PREVIEW_TEMP_STYLE 7
+#endif
 struct stamp {int32_t sec,nsec;};
 struct native_api {
     void *(*allocate)(unsigned);
@@ -53,7 +59,7 @@ static int deadline(struct stamp *t) {
     int rc=(int)r0;
 #endif
     if(rc||t->sec<0||t->sec>=0x7ffffffe||t->nsec<0||t->nsec>=1000000000)return 0;
-    t->nsec+=300000000;if(t->nsec>=1000000000){t->nsec-=1000000000;t->sec++;}return 1;
+    t->nsec+=A7_FL_PREVIEW_CYCLE_NS;if(t->nsec>=1000000000){t->nsec-=1000000000;t->sec++;}return 1;
 }
 static void send(void **objects,const int values[4]) {
     static const unsigned ids[]={383,386,389,392};
@@ -169,7 +175,7 @@ int a7_fl_preview_request(uintptr_t base,const struct a7_fl_api *api,
     /* Arm the guaranteed restoration before the temporary command. If timing,
      * allocation or pin validation fails, no temporary command is sent. */
     cycle.pending=2;cycle.restore_result=0;
-    cycle.temporary_style=values[0]==1?7:1;values[0]=cycle.temporary_style;
+    cycle.temporary_style=values[0]==1?A7_FL_PREVIEW_TEMP_STYLE:1;values[0]=cycle.temporary_style;
     send(objects,values);report.issued++;return finish(1);
 failed:
     while(count)state.n.release(objects[--count]);

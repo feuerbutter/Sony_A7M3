@@ -12,6 +12,12 @@
 #ifdef A7_FL_SIX_LOOKS
 #include "a7-fl-classic-looks.h"
 #endif
+#ifdef A7_FL_FUJI_GFX9
+#include "a7-fl-fuji-models.h"
+#ifdef A7_FL_CS_HOOK
+#include "a7-fl-cs-hook.h"
+#endif
+#endif
 #endif
 #include "native_adjust.h"
 #ifdef A7_FL_CAPTURE_GRAIN_BACKEND
@@ -39,6 +45,9 @@ static int custom_mode(void);
 #endif
 #ifdef A7_FL_PREVIEW_REFRESH
 #include "a7-fl-preview.h"
+#ifdef A7_FL_CS_HOOK
+#include "a7-fl-preview-cycle.h"
+#endif
 #endif
 #ifdef A7_FL_SAVE_DIALOG
 #include "a7-fl-dialog.h"
@@ -95,7 +104,11 @@ static struct {
 } module;
 #ifdef A7_FL_FILM_CONTROLS
 static struct a7_fl_worklog film_work;
+#ifdef A7_FL_FUJI_GFX9
+static uint8_t film_base[A7_FL_FUJI_MODELS][1280];
+#else
 static uint8_t film_base[A7_FL_FILM_BANKS][1280];
+#endif
 static unsigned film_saved;
 static int film_equal(const uint8_t *a,const uint8_t *b){
     for(unsigned i=0;i<1280;i++)if(a[i]!=b[i])return 0;
@@ -109,8 +122,14 @@ static int film_generate(void *unused,const struct a7_fl_preference *p,unsigned 
     int points[5]={0};
     if(a7_fl_film_schema(p->schema)&&p->enabled>0)
         for(unsigned i=0;i<5;i++)points[i]=p->film[p->enabled-1][i+2];
+#ifdef A7_FL_FUJI_GFX9
+    unsigned model=(p->fuji_model>=7&&p->fuji_model<=A7_FL_FUJI_MODELS)?p->fuji_model:(unsigned)p->enabled;
+    if(t)return a7_capture_generate_curve(&capture_controls,t-1,(int)model,&color,points,out);
+    return a7_fl_fivepoint_preview(film_base[model-1],a7_pkg_expand,a7_pkg_compress,&color,points,out);
+#else
     if(t)return a7_capture_generate_curve(&capture_controls,t-1,p->enabled,&color,points,out);
     return a7_fl_fivepoint_preview(film_base[p->enabled-1],a7_pkg_expand,a7_pkg_compress,&color,points,out);
+#endif
 }
 static int film_read(void *unused,unsigned t,uint8_t out[1280]){
     (void)unused;
@@ -206,6 +225,9 @@ static int custom_start(void){
  if(rc<0)return rc;
 #ifdef A7_FL_CAPTURE_WET
  if(a7_custom_wet_install(&custom))return A7_FL_CONTROL_PERSIST;
+#endif
+#ifdef A7_FL_FUJI_GFX9
+ if(a7_custom_fuji_install(&custom))return A7_FL_CONTROL_PERSIST;
 #endif
  module.control.committed=module.control.preference=custom.effective;
  module.control.dirty=0;return 0;
@@ -399,6 +421,122 @@ static int synchronize(void) {
     }
     return 1;
 }
+#if defined(A7_FL_FUJI_GFX9) && defined(A7_FL_CS_HOOK)
+static int cs_str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+#ifdef A7_FL_CUSTOM_LOOKS
+static uint32_t cs_find_extra_slot(unsigned model) {
+    if (!custom.ready || model < 7u || model > A7_FL_FUJI_MODELS) return 0;
+    const char *want_id = a7_fuji_extra_seed[model - 7u].id;
+    for (unsigned i = 0; i < custom.working.count; i++) {
+        if (custom.working.looks[i].base == (uint8_t)model &&
+            cs_str_eq(custom.working.looks[i].id, want_id)) {
+            return custom.working.looks[i].slot;
+        }
+    }
+    return 0;
+}
+#endif
+static int cs_current_slot(void) {
+    if (!module.status.runtime_ready || module.status.fault) return 0;
+#ifdef A7_FL_CUSTOM_LOOKS
+    if (custom.ready && custom.working.active) {
+        for (unsigned i = 0; i < custom.working.count; i++) {
+            if (custom.working.looks[i].slot == custom.working.active) {
+                uint8_t base = custom.working.looks[i].base;
+                return (base >= 1u && base <= A7_FL_FUJI_MODELS) ? (int)base : 0;
+            }
+        }
+        return 0;
+    }
+#endif
+    if (module.control.preference.enabled <= 0) return 0;
+    if (module.control.preference.fuji_model >= 7u &&
+        module.control.preference.fuji_model <= A7_FL_FUJI_MODELS) {
+        return (int)module.control.preference.fuji_model;
+    }
+    return module.control.preference.enabled;
+}
+static unsigned cs_isp_state(void) {
+    unsigned flags = 0;
+#ifdef A7_FL_PREVIEW_REFRESH
+    const struct a7_fl_preview_cycle_report *cr = a7_fl_preview_cycle_status();
+    if (cr && cr->pending) flags |= A7_CS_ISP_PENDING;
+#endif
+    const struct a7_fl_api *a = &module.platform.backup;
+    static const uint32_t ids[4] = {0x1070175u, 0x1070178u, 0x1070187u, 0x107018au};
+    uint8_t v[4];
+    for (unsigned i = 0; i < 4; i++) {
+        if (a->size(ids[i]) != 1 || a->read(ids[i], &v[i]) != 1) return flags;
+    }
+    if (v[0] == 1u) flags |= A7_CS_ISP_STYLE_STD;
+    if (v[1] == 0u && v[2] == 0u && v[3] == 0u) flags |= A7_CS_ISP_NEUTRAL;
+    return flags;
+}
+static int cs_switch_slot(int slot) {
+    if (slot < 0 || slot > (int)A7_FL_FUJI_MODELS) return A7_FL_CONTROL_ARGUMENT;
+    if (!enter()) return A7_FL_MODULE_BUSY;
+    if (!module.status.runtime_ready || module.status.fault ||
+        module.platform.identity(module.platform.opaque) != 1) {
+        return leave(A7_FL_MODULE_EVENT);
+    }
+    int rc = 0;
+#ifdef A7_FL_CUSTOM_LOOKS
+    if (slot >= 7 && custom.ready) {
+        uint32_t target = cs_find_extra_slot((unsigned)slot);
+        if (target) {
+            if (custom.working.active == target && !custom.dirty && !module.control.dirty) {
+                return leave(0);
+            }
+            if (!custom.working.active) {
+                custom.builtin = module.control.committed;
+            }
+            rc = a7_custom_session_select(&custom, target);
+            if (!rc) {
+                module.control.dirty = module.control.dirty || custom.dirty;
+                rc = commit_checked();
+            }
+            if (!rc && module.status.installed) {
+                if (!synchronize()) { module.status.fault = 1; rc = A7_FL_MODULE_NODES; }
+                else save_feedback(0x0204ef85);
+            }
+            return leave(rc);
+        }
+    }
+    if (custom.ready && custom.working.active) {
+        rc = a7_custom_session_select(&custom, 0);
+        if (rc) return leave(rc);
+        module.control.dirty = 1;
+    }
+#endif
+    int want_enabled = slot >= 7 ? 1 : slot;
+    uint8_t want_model = slot >= 7 ? (uint8_t)slot : 0u;
+    if (module.control.preference.enabled == want_enabled &&
+        module.control.preference.fuji_model == want_model &&
+        !module.control.dirty
+#ifdef A7_FL_CUSTOM_LOOKS
+        && (!custom.ready || !custom.dirty)
+#endif
+       ) {
+        return leave(0);
+    }
+    struct a7_fl_preference next = module.control.preference;
+    if (next.enabled != want_enabled || next.fuji_model != want_model) {
+        a7_fl_preference_switch(&next, want_enabled);
+        next.fuji_model = want_model;
+        rc = film_crc(&next);
+        if (!rc) rc = film_change(&next);
+    }
+    if (!rc) rc = commit_checked();
+    if (!rc && module.status.installed) {
+        if (!synchronize()) { module.status.fault = 1; rc = A7_FL_MODULE_NODES; }
+        else save_feedback(0x0204ef85);
+    }
+    return leave(rc);
+}
+#endif
 static int model_read(void *unused,int id,int *value) {
     (void)unused;if(!module.status.installed||module.status.fault||!value)return 0;
     if(id==0x7000)return native_adjust_encode(&module.trees[0],id,
@@ -638,9 +776,14 @@ static int delete_action(void*unused,int id){
  if(!custom.ready||custom_mode()<=0||module.status.fault)return leave(A7_FL_MODULE_EVENT)==0;
  delete_slot=(unsigned)custom_mode();
  if(delete_slot<7){
+#ifdef A7_FL_FUJI_GFX9
+  custom.effective=module.control.preference;
+  return leave(a7_fl_dialog_delete(module.platform.view_base,module.platform.view_manager,a7_fuji_builtin_names[delete_slot-1],delete_confirm))==0;
+#else
   static const char*names[]={"FL","FL2","FL3","FL4","FL5","FL6"};
   custom.effective=module.control.preference;
   return leave(a7_fl_dialog_delete(module.platform.view_base,module.platform.view_manager,names[delete_slot-1],delete_confirm))==0;
+#endif
  }
  unsigned index=delete_slot-7;
  if(index>=custom.working.count)return leave(A7_FL_MODULE_EVENT)==0;
@@ -663,6 +806,9 @@ static int model_action(void *unused,int id) {
 }
 static int rollback(void) {
     int error=0;
+#if defined(A7_FL_FUJI_GFX9) && defined(A7_FL_CS_HOOK)
+    (void)a7_fl_cs_hook_detach();
+#endif
 #ifdef A7_FL_CUSTOM_LOOKS
     while(custom_attached){if(a7_menu_detach(&custom_imports[custom_attached-1])<0)return -1;custom_attached--;}
 #endif
@@ -709,12 +855,17 @@ static int initialize_color(void) {
     uint8_t stock[1280];
     if(module.platform.identity(module.platform.opaque)!=1)return A7_FL_RECOVERY_IDENTITY;
     if(film_read(0,3,stock)||!film_equal(stock,a7_pkg_original[3]))return A7_FL_FOREIGN;
+#ifdef A7_FL_FUJI_GFX9
+    for(unsigned m=0;m<A7_FL_FUJI_MODELS;m++)
+        if(a7_fuji_base(m,a7_pkg_original[0],a7_pkg_expand,a7_pkg_compress,film_base[m]))return A7_FL_TABLE;
+#else
     memcpy(film_base[0],a7_pkg_base,1280);
     if(a7_cinema_base(a7_pkg_original[0],a7_pkg_expand,a7_pkg_compress,film_base[1])||
        a7_leica_base(a7_pkg_original[0],a7_pkg_expand,a7_pkg_compress,film_base[2]))return A7_FL_TABLE;
 #ifdef A7_FL_SIX_LOOKS
     for(int preset=A7_FL_EXTENDED_FIRST;preset<=A7_FL_PRESET_MAX;preset++)
         if(a7_classic_base(preset,a7_pkg_original[0],a7_pkg_expand,a7_pkg_compress,film_base[preset-1]))return A7_FL_TABLE;
+#endif
 #endif
     int rc=0;
     if(!capture_controls.prepared)
@@ -763,10 +914,18 @@ static int initialize_color(void) {
     module.runtime.state=!!preference.enabled;
     module.status.runtime_ready=1;
 #ifdef A7_FL_CUSTOM_LOOKS
-    return custom_start();
-#else
-    return 0;
+    rc=custom_start();
+    if(rc){module.status.runtime_ready=0;return rc;}
 #endif
+#if defined(A7_FL_FUJI_GFX9) && defined(A7_FL_CS_HOOK)
+    if(a7_fl_cs_hook_install(module.platform.view_base,module.platform.readable,
+                             module.platform.opaque,cs_current_slot,cs_switch_slot,
+                             cs_isp_state,refresh_preview)){
+        module.status.runtime_ready=0;
+        return A7_FL_MODULE_MODEL;
+    }
+#endif
+    return 0;
 #else
     A7FLColorParams parameters={preference.parameters[0],preference.parameters[1],preference.parameters[2],preference.parameters[3],preference.parameters[4]};
     uint8_t candidate[1280];

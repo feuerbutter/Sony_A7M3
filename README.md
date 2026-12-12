@@ -1,3 +1,27 @@
+# Sony α7 III · GFX Creative Look
+
+**This fork preserves the working Fn v4 source for ILCE-7M3 firmware 4.04.** Select Creative Style in Fn to switch between Standard and nine GFX-inspired looks. Standard turns off the GFX treatment. The original menu and release notes below describe [the upstream project](https://github.com/robinshie/Sony_A7M3).
+
+**本分支保存 Fn v4 创意外观源码。** 在 Fn 的「创意风格」中可以切换九种 GFX 模拟外观，选择「标准」即可关闭 GFX 效果。下方原项目的发布包不含本分支的改动。
+
+| Fn | Look | Fn | Look |
+| --- | --- | --- | --- |
+| 0 | Standard | 5 | GFX REALA ACE |
+| 1 | GFX ETERNA | 6 | GFX Velvia |
+| 2 | GFX ETERNA-BB | 7 | GFX ASTIA |
+| 3 | GFX Classic Chrome | 8 | GFX PRO Neg.Std |
+| 4 | GFX Classic Neg. | 9 | GFX ACROS |
+
+### Scope and verification
+
+The Fn selector has been used on a camera. The offline rebuild from upstream commit `5dc649e` plus this source matched the working module byte for byte with the same private inputs. ARM QEMU exercised preview, both capture colour spaces, Fn selection, adjustment, SD import and deletion, Standard restore and simulated cold boot. Host storage and session tests passed with ASan and UBSan.
+
+- [Colour models](payloads/a7-fl-fuji-models.h) contain the fitted coefficients. [Locale generation](research/fuji_gfx9_generate.py) covers English and Simplified Chinese. The [Fn selector](payloads/a7-fl-cs-hook.c) shares the [Creative Look runtime](payloads/a7-fl-module.c).
+- [Offline build and tests](research/fuji_gfx9_build.py) used `--fn-creative-style --preview-cycle-ms 50 --preview-temp-style 4`. They require ARM GCC, QEMU, Clang, a local 4.04 userspace tree and prepared lab inputs including calibration tables, fixture files and locale reports.
+- This source archive excludes personal data, camera backups, firmware, generated modules and local deployment changes. Keep private inputs and build outputs in the ignored `.lab/` directory. The inherited installer and release links below do not distribute this version.
+
+---
+
 # Sony A7 III 4.04 菜单实验
 
 针对 Sony α7 III（**ILCE-7M3**）4.04 的中文菜单修改、QEMU 验证和本地 USB 更新工具。示例将「影像质量/影像尺寸」改为「我的相机/固件实验」。这个改动已在一台实机上完成烧录、断电重启、菜单目视确认和 USB 回读。

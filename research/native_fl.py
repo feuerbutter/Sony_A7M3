@@ -66,11 +66,58 @@ def cap_level_code(raw, level):
     return packed if packed < 64 else packed-128
 
 
-def build_table(original, codec, recipe, strength=0.65, *, capture_table=None):
+def _round_div(x, n):
+    return (x + n // 2) // n if x >= 0 else -((-x + n // 2) // n)
+
+
+def _model_delta(model, channel, y, cb, cr):
+    k = y >> 5
+    f = y & 31
+    if k == 8:
+        k, f = 7, 32
+    weights = (512, cb, cr, _round_div(cb * cb, 512), _round_div(cr * cr, 512))
+    total = 0
+    for n in range(5):
+        plane = model[n]
+        total += weights[n] * (plane[k][channel] * (32 - f) + plane[k + 1][channel] * f)
+    return _round_div(total, 512 * 32)
+
+
+def build_table(original, codec, recipe, strength=0.65, *, capture_table=None, full_model=False):
     require(len(original) == 1280, 'Expected native property size 1280')
     require(isinstance(strength, (int, float)) and not isinstance(strength, bool) and
             math.isfinite(strength) and 0 <= strength <= 1, 'Invalid strength')
     validate(recipe)
+    if full_model:
+        require(capture_table is None, 'full_model is for preview Table 0 only')
+        model = recipe.get('reference_ycc_q10')
+        require(model is not None, 'full_model requires reference_ycc_q10')
+        old = [x if x < 128 else x - 256 for x in original[:1215]]
+        require(all(-64 <= x <= 63 for x in old), 'Source must use signed seven-bit-compatible nodes')
+        out = bytearray(original)
+        for b in range(9):
+            for c in range(9):
+                previous = 0
+                for a in range(5):
+                    i = a*81 + b*9 + c
+                    y = bounded(a*64 + old[i], 0, 256)
+                    code = [old[i + (p + 1)*405] for p in range(2)]
+                    comp = [bounded(((c if p else b) - 4)*32 + (code[p]*3 // 4), -128, 128) for p in range(2)]
+                    lin = [codec.expand(comp[p]) for p in range(2)]
+                    tone = bounded(y + _round_div(_model_delta(model, 0, y, lin[0], lin[1]), 4), 0, 256)
+                    tone = bounded(tone, a*64 - 64, a*64 + 63)
+                    tone = bounded(tone, previous, 256)
+                    previous = tone
+                    out[i] = (tone - a*64) & 255
+                    for p in range(2):
+                        j = i + (p + 1)*405
+                        delta = _model_delta(model, p + 1, y, lin[0], lin[1])
+                        mapped = codec.compress(lin[p] + delta)
+                        out[j] = bounded(code[p] + _round_div((mapped - comp[p])*4, 3), -64, 63) & 255
+        require(out[1215:] == original[1215:], 'Native property tail changed')
+        require(all(-64 <= (x if x < 128 else x - 256) <= 63 for x in out[:1215]),
+                'Full-model table exceeded signed seven-bit node bounds')
+        return bytes(out)
     # The CAP source is stored as seven-bit nodes. The original level-8
     # path masks each component to seven bits; levels 1–7 scale the raw
     # signed-eight-bit input instead and are outside this experiment.
@@ -130,7 +177,7 @@ def build_table(original, codec, recipe, strength=0.65, *, capture_table=None):
     return bytes(out)
 
 
-def prepare(snapshot, avcam, pmca, output):
+def prepare(snapshot, avcam, pmca, output, recipe_path=None, full_model=False):
     from pmca.backup import BackupFile
     require(not output.exists(), 'Use a new private FL experiment directory')
     raw = snapshot.read_bytes(); backup = BackupFile(io.BytesIO(raw))
@@ -139,8 +186,9 @@ def prepare(snapshot, avcam, pmca, output):
     require(all(len(v) == 1280 for v in original.values()) and
             all(backup.getProperty(key).attr == 8 for key in IDS), 'Unexpected native properties')
     codec = Codec.from_firmware(avcam.read_bytes())
-    recipe_raw = DEFAULT_RECIPE.read_bytes(); recipe = validate(json.loads(recipe_raw))
-    changed = build_table(original[TARGET], codec, recipe)
+    recipe_file = DEFAULT_RECIPE if recipe_path is None else recipe_path
+    recipe_raw = recipe_file.read_bytes(); recipe = validate(json.loads(recipe_raw))
+    changed = build_table(original[TARGET], codec, recipe, full_model=full_model)
     require(changed != original[TARGET], 'FL table has no effect')
     stream = io.BytesIO(raw); edited = BackupFile(stream)
     edited.setProperty(TARGET, changed); edited.updateChecksum()
@@ -158,12 +206,17 @@ def prepare(snapshot, avcam, pmca, output):
     subprocess.run([sys.executable, str(ROOT/'research/lut3d_native.py'), '--avcam', str(avcam),
                     '--settings', str(output/'candidate-settings.bin'), '--pmca', str(pmca),
                     '--out', str(output/'qemu')], check=True)
-    sources = ('research/native_fl.py', 'research/fl_look.py', 'camera/native_fl.py',
-               'camera/lut_probe.py', 'research/lut_probe.py', 'recipes/fl-inspired-v0.json')
+    sources = ['research/native_fl.py', 'research/fl_look.py', 'camera/native_fl.py',
+               'camera/lut_probe.py', 'research/lut_probe.py']
+    if recipe_file.resolve() == DEFAULT_RECIPE.resolve():
+        sources.append('recipes/fl-inspired-v0.json')
     manifest = {'schema': 1, 'kind': KIND, 'property': TARGET, 'build': BUILD_ID.decode(),
-                'strength': .65, 'purpose': 'bounded native FL-inspired experiment',
+                'strength': 1.0 if full_model else .65, 'full_model': bool(full_model),
+                'purpose': 'bounded native FL-inspired experiment',
+                'recipe_id': recipe.get('id', 'fl-inspired-v0'),
                 'changed_bytes': sum(a != b for a,b in zip(original[TARGET], changed)),
-                'max_delta_per_plane': MAX_DELTA, 'files': {p: sha(v) for p,v in artifacts.items()},
+                'max_delta_per_plane': (64, 64, 64) if full_model else MAX_DELTA,
+                'files': {p: sha(v) for p,v in artifacts.items()},
                 'qemu_proof_sha256': sha((output/'qemu/proof.json').read_bytes()),
                 'source_sha256': {p: sha((ROOT/p).read_bytes()) for p in sources},
                 'native_menu': False, 'isp_color_model_measured': False,
@@ -177,8 +230,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('snapshot', 'avcam', 'pmca', 'out'):
         p.add_argument('--'+name, required=True, type=lambda s: Path(s).expanduser().resolve())
+    p.add_argument('--recipe', type=lambda s: Path(s).expanduser().resolve())
+    p.add_argument('--full-model', action='store_true')
     args = p.parse_args(); sys.path.insert(0, str(args.pmca))
-    prepare(args.snapshot, args.avcam, args.pmca, args.out)
+    prepare(args.snapshot, args.avcam, args.pmca, args.out, recipe_path=args.recipe, full_model=args.full_model)
 
 
 if __name__ == '__main__':

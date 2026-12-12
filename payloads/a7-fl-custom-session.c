@@ -133,3 +133,30 @@ int a7_custom_wet_install(struct a7_custom_session*s){
  if(a7_custom_store_save(&s->store,&next)){s->fault=1;return -3;}
  s->saved=s->working=next;return 0;
 }
+#ifdef A7_FL_FUJI_GFX9
+#include "a7-fl-fuji-models.h"
+static int fuji_eq(const char*a,const char*b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
+int a7_custom_fuji_install(struct a7_custom_session*s){
+ if(!usable(s)||!s->store.ready||s->dirty)return -1;
+ if(s->saved.wet_initialized)return 0;
+ struct a7_custom_catalog next=s->saved;
+ for(unsigned k=0;k<3;k++){
+  const struct a7_fuji_seed *seed=&a7_fuji_extra_seed[k];
+  unsigned i=0;while(i<next.count&&!fuji_eq(next.looks[i].id,seed->id))i++;
+  if(i==next.count){
+   struct a7_custom_look l={0};
+   for(unsigned j=0;seed->id[j];j++)l.id[j]=seed->id[j];
+   for(unsigned j=0;seed->name[j];j++)l.name[j]=seed->name[j];
+   l.base=seed->base;l.values[6]=3;
+   struct a7_custom_catalog step;
+   if(a7_custom_append(&next,&l,&step))return -2;
+   next=step;
+  }
+ }
+ if(s->saved.generation>=0xfffffffeu)return -2;
+ next.generation=s->saved.generation+1;
+ next.wet_initialized=1;
+ if(a7_custom_store_save(&s->store,&next)){s->fault=1;return -3;}
+ s->saved=s->working=next;return 0;
+}
+#endif

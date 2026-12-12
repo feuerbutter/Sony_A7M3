@@ -45,7 +45,11 @@ static int number(struct reader*r,int*out){
  *out=sign*v;return 1;
 }
 static int valid_look(const struct a7_custom_look*l){
+#ifdef A7_FL_FUJI_GFX9
+ if(!l||l->base<1||l->base>9||l->wet>1)return 0;
+#else
  if(!l||l->base<1||l->base>6||l->wet>1)return 0;
+#endif
  unsigned n=0;
  while(n<49&&l->id[n]){unsigned c=(unsigned char)l->id[n];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||(n&&(c=='_'||c=='-'))))return 0;n++;}
  if(!n||n>=49)return 0;
@@ -79,7 +83,11 @@ int a7_custom_parse(const unsigned char*data,unsigned n,struct a7_custom_look*ou
    if(eq(key,"format")){bit=1;if(!eq(value,"A7FL-LOOK/1"))return -1;}
    else if(eq(key,"id")){bit=2;unsigned i=0;do{if(i>=sizeof l.id)return -1;l.id[i]=value[i];}while(value[i++]);}
    else if(eq(key,"name")){bit=4;for(unsigned i=0;i<sizeof value;i++)l.name[i]=value[i];}
+#ifdef A7_FL_FUJI_GFX9
+   else if(eq(key,"base")){bit=8;if(eq(value,"FL"))l.base=1;else if(value[0]=='F'&&value[1]=='L'&&value[2]>='2'&&value[2]<='9'&&!value[3])l.base=(uint8_t)(value[2]-'0');else return -1;}
+#else
    else if(eq(key,"base")){bit=8;if(eq(value,"FL"))l.base=1;else if(value[0]=='F'&&value[1]=='L'&&value[2]>='2'&&value[2]<='6'&&!value[3])l.base=(uint8_t)(value[2]-'0');else return -1;}
+#endif
    else return -1;
   }
   if(seen&bit)return -1;

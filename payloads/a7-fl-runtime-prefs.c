@@ -31,6 +31,9 @@ static int valid(const struct a7_fl_preference *p) {
         if(p->schema==6?(v<low[i]||v>high[i]):v!=0)return 0;
     }
 #endif
+#ifdef A7_FL_FUJI_GFX9
+    if(p->fuji_model&&!(p->schema==6&&p->enabled==1&&p->fuji_model>=7&&p->fuji_model<=9))return 0;
+#endif
 #ifdef A7_FL_FILM_CONTROLS
     for(unsigned b=0;b<A7_FL_FILM_BANKS;b++)for(unsigned i=0;i<7;i++) {
         int value=p->film[b][i];
@@ -95,15 +98,27 @@ static void encode_six(uint8_t out[128],const struct a7_fl_preference *p,
     for(unsigned i=0;i<32;i++)out[six_hash+i]=hash[i];
     for(unsigned i=0;i<24;i++)out[six_build+i]=(uint8_t)build[i];
     word(out+six_candidate,p->candidate_crc);
+#ifdef A7_FL_FUJI_GFX9
+    out[six_reserved]=p->fuji_model;
+#endif
 }
 static int decode_six(struct a7_fl_preference *p,const uint8_t in[128],
                       const uint8_t hash[32],const char build[24]) {
+#ifdef A7_FL_FUJI_GFX9
+    if((in[six_reserved]&&(in[six_reserved]<7||in[six_reserved]>9))||in[six_reserved+1]||!a7_fl_preset_valid(in[six_mode])||
+       !equal(in+six_hash,hash,32)||!equal(in+six_build,build,24)||
+       read_word(in+124)!=a7_fl_crc(in,124))return -1;
+#else
     if(in[six_reserved]||in[six_reserved+1]||!a7_fl_preset_valid(in[six_mode])||
        !equal(in+six_hash,hash,32)||!equal(in+six_build,build,24)||
        read_word(in+124)!=a7_fl_crc(in,124))return -1;
+#endif
     struct a7_fl_preference next;
     next.schema=6;next.generation=read_word(in+six_generation);next.enabled=in[six_mode];
     next.candidate_crc=read_word(in+six_candidate);
+#ifdef A7_FL_FUJI_GFX9
+    next.fuji_model=in[six_reserved];
+#endif
     for(unsigned b=0;b<A7_FL_FILM_BANKS;b++){
         uint64_t code=0;
         for(unsigned k=0;k<8;k++)code|=(uint64_t)in[six_banks+b*8+k]<<(k*8);
@@ -171,6 +186,9 @@ int a7_fl_preference_decode(struct a7_fl_preference *p,const uint8_t *in,unsigne
 #endif
         &&(read_word(in+116)||read_word(in+120)))||read_word(in+124)!=a7_fl_crc(in,124))return -1;
     struct a7_fl_preference next;next.schema=0;
+#ifdef A7_FL_FUJI_GFX9
+    next.fuji_model=0;
+#endif
 #ifdef A7_FL_FILM_CONTROLS
     for(unsigned b=0;b<A7_FL_FILM_BANKS;b++)for(unsigned f=0;f<7;f++)next.film[b][f]=0;
 #ifdef A7_FL_CAPTURE_VIGNETTE
@@ -214,6 +232,9 @@ void a7_fl_preference_switch(struct a7_fl_preference *p,int preset) {
 #ifdef A7_FL_SIX_LOOKS
     if(p->schema==6){
         if(!a7_fl_preset_valid(preset)||!a7_fl_preset_valid(p->enabled))return;
+#ifdef A7_FL_FUJI_GFX9
+        p->fuji_model=0;
+#endif
         unsigned active=preset?(unsigned)preset-1:0;
         int8_t banks[A7_FL_FILM_BANKS][8];
         for(unsigned b=0;b<A7_FL_FILM_BANKS;b++)

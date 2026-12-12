@@ -18,6 +18,9 @@ struct a7_capture_controls {
 #ifdef A7_FL_SIX_LOOKS
     uint8_t classic[3][2][1280];
 #endif
+#ifdef A7_FL_FUJI_GFX9
+    uint8_t fuji[9][2][1280];
+#endif
     int8_t low[2][1215],high[2][1215];
     unsigned prepared,initialized;
 };

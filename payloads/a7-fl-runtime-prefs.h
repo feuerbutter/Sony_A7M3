@@ -46,6 +46,9 @@ struct a7_fl_preference {
 #ifdef A7_FL_SIX_LOOKS
     int8_t extra_parameters[3][8]; /* Remaining inactive-bank rows, ordered by look ID. */
 #endif
+#ifdef A7_FL_FUJI_GFX9
+    uint8_t fuji_model; /* 0 = use enabled (0..6); 7..9 = extended GFX model on active bank 1. */
+#endif
 #endif
 #endif
 };

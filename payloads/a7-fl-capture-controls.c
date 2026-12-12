@@ -3,6 +3,9 @@
 #ifdef A7_FL_SIX_LOOKS
 #include "a7-fl-classic-looks.h"
 #endif
+#ifdef A7_FL_FUJI_GFX9
+#include "a7-fl-fuji-models.h"
+#endif
 #ifdef A7_FL_FILM_CONTROLS
 #include "a7-fl-fivepoint.h"
 #endif
@@ -67,11 +70,18 @@ int a7_capture_prepare(struct a7_capture_controls *c,const struct a7_fl_api *api
         for(int preset=A7_FL_EXTENDED_FIRST;preset<=A7_FL_PRESET_MAX;preset++)
             if(a7_classic_base(preset,scratch,expand,compress,c->classic[preset-A7_FL_EXTENDED_FIRST][t]))return A7_FL_TABLE;
 #endif
+#ifdef A7_FL_FUJI_GFX9
+        for(unsigned m=0;m<A7_FL_FUJI_MODELS;m++)
+            if(a7_fuji_base(m,scratch,expand,compress,c->fuji[m][t]))return A7_FL_TABLE;
+#endif
 #endif
     }
     c->prepared=1;return 0;
 }
 static const uint8_t *preset_base(const struct a7_capture_controls *c,unsigned t,int preset) {
+#ifdef A7_FL_FUJI_GFX9
+    if(preset>=1&&preset<=(int)A7_FL_FUJI_MODELS)return c->fuji[preset-1][t];
+#endif
 #ifdef A7_FL_SIX_LOOKS
     if(preset>=A7_FL_EXTENDED_FIRST&&preset<=A7_FL_PRESET_MAX)return c->classic[preset-A7_FL_EXTENDED_FIRST][t];
 #endif
@@ -105,7 +115,11 @@ static int generate(const struct a7_capture_controls *c,unsigned t,int preset,
 #ifdef A7_FL_FILM_CONTROLS
 int a7_capture_generate_curve(const struct a7_capture_controls *c,unsigned t,int preset,
                 const A7FLColorParams *p,const int curve[5],uint8_t out[1280]) {
+#ifdef A7_FL_FUJI_GFX9
+    if(preset<A7_FL_PRESET_FL||preset>(int)A7_FL_FUJI_MODELS||!curve)return A7_FL_ARGUMENT;
+#else
     if(preset<A7_FL_PRESET_FL||!a7_fl_preset_valid(preset)||!curve)return A7_FL_ARGUMENT;
+#endif
     return generate_with_curve(c,t,preset,p,curve,out);
 }
 #endif

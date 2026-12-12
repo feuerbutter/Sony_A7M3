@@ -28,4 +28,7 @@ const char *a7_custom_session_name(const struct a7_custom_session*,unsigned,uint
 int a7_custom_wet_value(const struct a7_custom_catalog*,unsigned);
 int a7_custom_wet_edit(struct a7_custom_session*,unsigned,int);
 int a7_custom_wet_install(struct a7_custom_session*);
+#ifdef A7_FL_FUJI_GFX9
+int a7_custom_fuji_install(struct a7_custom_session*);
+#endif
 #endif
