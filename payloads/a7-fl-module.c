@@ -461,6 +461,11 @@ static int cs_current_slot(void) {
 }
 static unsigned cs_isp_state(void) {
     unsigned flags = 0;
+#if defined(A7_FL_GFX_DIAL) && defined(A7_FL_CUSTOM_LOOKS)
+    if (custom.ready && custom.working.active &&
+        custom.working.active != cs_find_extra_slot((unsigned)cs_current_slot()))
+        flags |= A7_CS_IMPORTED_LOOK;
+#endif
 #ifdef A7_FL_PREVIEW_REFRESH
     const struct a7_fl_preview_cycle_report *cr = a7_fl_preview_cycle_status();
     if (cr && cr->pending) flags |= A7_CS_ISP_PENDING;
@@ -475,13 +480,31 @@ static unsigned cs_isp_state(void) {
     if (v[1] == 0u && v[2] == 0u && v[3] == 0u) flags |= A7_CS_ISP_NEUTRAL;
     return flags;
 }
+#ifdef A7_FL_GFX_DIAL
+static int cs_change_slot(int slot, int from_dial) {
+#else
 static int cs_switch_slot(int slot) {
+#endif
     if (slot < 0 || slot > (int)A7_FL_FUJI_MODELS) return A7_FL_CONTROL_ARGUMENT;
     if (!enter()) return A7_FL_MODULE_BUSY;
     if (!module.status.runtime_ready || module.status.fault ||
         module.platform.identity(module.platform.opaque) != 1) {
         return leave(A7_FL_MODULE_EVENT);
     }
+#ifdef A7_FL_GFX_DIAL
+    if (from_dial) {
+        /* Avoid committing an unfinished menu edit. The last three GFX looks
+         * are named seeds, so an imported recipe at the same index is invalid. */
+        if (!module.status.installed || module.control.dirty)
+            return leave(A7_FL_MODULE_EVENT);
+#ifdef A7_FL_CUSTOM_LOOKS
+        if (!custom.ready || custom.fault || custom.dirty ||
+            (slot >= 1 && slot <= 6 && (custom.working.hidden_builtin & (1u << (slot - 1)))) ||
+            (slot >= 7 && !cs_find_extra_slot((unsigned)slot)))
+            return leave(A7_FL_MODULE_EVENT);
+#endif
+    }
+#endif
     int rc = 0;
 #ifdef A7_FL_CUSTOM_LOOKS
     if (slot >= 7 && custom.ready) {
@@ -536,6 +559,13 @@ static int cs_switch_slot(int slot) {
     }
     return leave(rc);
 }
+#ifdef A7_FL_GFX_DIAL
+static int cs_switch_slot(int slot) { return cs_change_slot(slot, 0); }
+static int cs_switch_from_dial(int slot) { return cs_change_slot(slot, 1); }
+int a7_fl_dial_input(const struct a7_fl_dial_sample *sample) {
+    return a7_fl_cs_dial_dispatch(sample, cs_switch_from_dial);
+}
+#endif
 #endif
 static int model_read(void *unused,int id,int *value) {
     (void)unused;if(!module.status.installed||module.status.fault||!value)return 0;

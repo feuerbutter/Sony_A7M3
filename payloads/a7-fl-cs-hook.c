@@ -138,10 +138,18 @@ static int hook_get7(void *self, int *out_style, int *out_box, int *out_c, int *
     return ok;
 }
 
+#ifdef A7_FL_GFX_DIAL
+static int apply_selection(void *self, int target_slot, int c, int s, int sh,
+                           a7_cs_set_slot_fn select) {
+#else
 static int apply_gfx_or_standard(void *self, int target_slot, int c, int s, int sh) {
+#endif
     unsigned st = read_isp_state();
     int prev_slot = cs_get_slot ? cs_get_slot() : 0;
-    int rc = cs_set_slot ? cs_set_slot(target_slot) : -1;
+#ifndef A7_FL_GFX_DIAL
+    a7_cs_set_slot_fn select = cs_set_slot;
+#endif
+    int rc = select ? select(target_slot) : -1;
     if (rc != 0) return 0;
 
     int want_neutral = (target_slot >= 1 && target_slot <= 9) || (c == 0 && s == 0 && sh == 0);
@@ -153,6 +161,10 @@ static int apply_gfx_or_standard(void *self, int target_slot, int c, int s, int 
          * Skipping orig_set5 avoids a same-value no-op AND avoids colliding with an active
          * Standard -> Neutral -> Standard preview cycle; trigger/coalesce refresh_lv when the
          * active GFX look changed (or a cycle is in flight). */
+#ifdef A7_FL_GFX_DIAL
+        /* An SD recipe can share the target's Fn number but have other curves. */
+        if (st & A7_CS_IMPORTED_LOOK) prev_slot = -1;
+#endif
         if (target_slot != prev_slot || pending) {
             int r = cs_refresh_lv ? cs_refresh_lv() : -1;
             return (r == 0) ? 1 : orig_set5(self, 0, 0, 0, 0, 0);
@@ -168,7 +180,50 @@ static int apply_gfx_or_standard(void *self, int target_slot, int c, int s, int 
                      target_slot ? 0 : sh);
 }
 
+#ifdef A7_FL_GFX_DIAL
+static int apply_gfx_or_standard(void *self, int slot, int c, int s, int sh) {
+    return apply_selection(self, slot, c, s, sh, cs_set_slot);
+}
+
+static struct a7_fl_dial_state dial;
+static unsigned dial_cancelled;
+
+/* A manual menu choice cancels any change still settling on the dial. */
+static void cancel_dial(void) {
+    __atomic_store_n(&dial_cancelled, 1u, __ATOMIC_RELEASE);
+}
+
+int a7_fl_cs_dial_dispatch(const struct a7_fl_dial_sample *sample, a7_cs_set_slot_fn select_dial) {
+    if (__atomic_exchange_n(&cs_busy, 1u, __ATOMIC_ACQUIRE)) {
+        cancel_dial();
+        return A7_DIAL_REJECTED;
+    }
+    int result = A7_DIAL_UNCHANGED;
+    if (__atomic_exchange_n(&dial_cancelled, 0u, __ATOMIC_ACQUIRE)) dial.armed = 0;
+    if (!cs_status.active || !cs_obj || !orig_get1 || !orig_set5 || !select_dial) {
+        dial.armed = 0;
+        result = A7_DIAL_REJECTED;
+    } else {
+        int slot = a7_fl_dial_step(&dial, sample);
+        if (slot >= 0) {
+            /* Never forward a dial reading to a native style or a Style Box.
+             * Respect Sony's Creative Style inhibition, e.g. Picture Profile. */
+            int style = -1;
+            result = A7_DIAL_REJECTED;
+            if (slot <= 9 && orig_get1(cs_obj, &style) && style >= 0 && style <= 13 &&
+                apply_selection(cs_obj, slot, 0, 0, 0, select_dial))
+                result = A7_DIAL_APPLIED;
+        }
+    }
+    __atomic_store_n(&cs_busy, 0u, __ATOMIC_RELEASE);
+    return result;
+}
+#else
+static void cancel_dial(void) {}
+#endif
+
 static int hook_set5(void *self, int style, int box, int c, int s, int sh) {
+    cancel_dial();
     if (__atomic_exchange_n(&cs_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
         return orig_set5(self, style, box, c, s, sh);
     }
@@ -184,6 +239,7 @@ static int hook_set5(void *self, int style, int box, int c, int s, int sh) {
 }
 
 static int hook_set1(void *self, int val) {
+    cancel_dial();
     if (__atomic_exchange_n(&cs_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
         return orig_set1(self, val);
     }
@@ -292,6 +348,7 @@ int a7_fl_cs_hook_install(uintptr_t view_base, a7_cs_readable_fn readable, void 
 }
 
 int a7_fl_cs_hook_detach(void) {
+    cancel_dial();
     if (!cs_status.active) return 0;
     if (cs_obj && cs_orig_vtable && *(uintptr_t **)cs_obj == cs_hook_vtable + 2) {
         __atomic_store_n((uintptr_t **)cs_obj, cs_orig_vtable, __ATOMIC_RELEASE);

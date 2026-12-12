@@ -1,5 +1,9 @@
 # Sony α7 III · GFX Creative Look
 
+> **Exposure dial experiment · simulated input only.** [View the dial chart and tests](docs/gfx-dial.md). The selector runs through the Fn colour pipeline in ARM QEMU. The physical dial is still unconnected. The `main` branch preserves the working Fn v4 version.
+>
+> **曝光补偿转盘实验** 已通过模拟输入测试，尚未接入实机转盘。仅在静态照片 M 档、固定 ISO 下切换标准和九种 GFX 外观。原有 Fn v4 保存在主分支。
+
 **This fork preserves the working Fn v4 source for ILCE-7M3 firmware 4.04.** Select Creative Style in Fn to switch between Standard and nine GFX-inspired looks. Standard turns off the GFX treatment. The original menu and release notes below describe [the upstream project](https://github.com/robinshie/Sony_A7M3).
 
 **本分支保存 Fn v4 创意外观源码。** 在 Fn 的「创意风格」中可以切换九种 GFX 模拟外观，选择「标准」即可关闭 GFX 效果。下方原项目的发布包不含本分支的改动。

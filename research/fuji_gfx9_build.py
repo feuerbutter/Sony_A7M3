@@ -42,12 +42,18 @@ def main():
     ap.add_argument('--out', type=Path, default=OUT)
     ap.add_argument('--fn-creative-style', action='store_true',
                     help='Enable Creative Style Fn Menu hook (A7_FL_CS_HOOK) and v2 fn locale proofs')
+    ap.add_argument('--gfx-dial', action='store_true',
+                    help='Include the experimental dial selector and simulate physical input in QEMU')
     ap.add_argument('--preview-cycle-ms', type=int, default=300,
                     help='Preview refresh bounce duration in milliseconds (default 300; e.g. 50 for fast Fn switching)')
     ap.add_argument('--preview-temp-style', type=int, default=7,
                     help='Temporary @M00B #38 Creative Style code during refresh bounce (default 7=Clear; 4=Portrait, 3=Neutral)')
     args = ap.parse_args()
-    if args.fn_creative_style and args.out == OUT:
+    if args.gfx_dial and not args.fn_creative_style:
+        ap.error('--gfx-dial requires --fn-creative-style')
+    if args.gfx_dial and args.out == OUT:
+        args.out = ROOT / '.lab/native-module-fuji-gfx9-dial'
+    elif args.fn_creative_style and args.out == OUT:
         args.out = ROOT / '.lab/native-module-fuji-gfx9-fn'
 
     out = args.out.resolve()
@@ -192,6 +198,9 @@ call_kernel_writer:
                 'SAVE_DIALOG PREVIEW_REFRESH SD_IMPORT CUSTOM_LOOKS SPATIAL_SETTINGS_ONLY').split()
     if args.fn_creative_style:
         features.append('CS_HOOK')
+    if args.gfx_dial:
+        sources.append('payloads/a7-fl-dial.c')
+        features.append('GFX_DIAL')
     flags = [
         '-mcpu=cortex-a9', '-marm', '-mfloat-abi=soft', '-mno-unaligned-access',
         '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
@@ -222,6 +231,8 @@ call_kernel_writer:
     syms = run(['arm-none-eabi-nm', '-D', '--defined-only', str(target)], capture_output=True, text=True).stdout
     if ' a7_fl_install\n' not in syms:
         raise ValueError('Missing exported a7_fl_install symbol')
+    if (' a7_fl_dial_input\n' in syms) != args.gfx_dial:
+        raise ValueError('Unexpected dial selector configuration')
     print(f'BUILT {target} bytes={target.stat().st_size} sha256={sha(target.read_bytes())}')
 
     # 4. Run ARM QEMU Test 1 (full 9-look live flow) and Test 2 (torn worklog cold boot recovery on GFX ACROS)
@@ -248,6 +259,8 @@ call_kernel_writer:
         print(log.decode(errors='replace'), end='')
         if b'FAIL' in log or marker not in r.stdout:
             raise ValueError(f'QEMU {label} test failed')
+        if args.gfx_dial and label == 'flow' and b'GFX_DIAL_SIMULATION_PASSED' not in r.stdout:
+            raise ValueError('Missing QEMU dial simulation result')
 
     # 5. Run host Clang ASan+UBSan tests with -DA7_FL_FUJI_GFX9
     host_flags = ['-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
@@ -308,6 +321,9 @@ call_kernel_writer:
             )
         },
     }
+    if args.gfx_dial:
+        proof.update(kind='a7m3-fuji-gfx9-fn-dial-simulation', dial_input='simulated',
+                     physical_dial_verified=False)
     (out / 'proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
     print('FUJI_GFX9_MODULE_VERIFIED', target)
 

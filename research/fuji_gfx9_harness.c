@@ -16,6 +16,9 @@
 #include "a7-fl-sd-files.h"
 #include "a7-fl-custom-store.h"
 #include "a7-fl-custom-effective.h"
+#ifdef A7_FL_GFX_DIAL
+#include "a7-fl-dial.h"
+#endif
 #ifdef A7_FL_CS_HOOK
 #include "a7-fl-cs-hook.h"
 #include "a7-fl-preview-cycle.h"
@@ -403,6 +406,72 @@ static void setup_backup_tables(const uint8_t *t0, const uint8_t *t1, const uint
     bytes(other_tables_data[2], a7_pkg_original[3], 1280);
 }
 
+#if defined(A7_FL_GFX_DIAL) && !defined(A7_FL_TEST_FUJI9_COLD_BOOT)
+static const unsigned eligible = A7_DIAL_POSITION_VALID | A7_DIAL_STILL_M |
+    A7_DIAL_FIXED_ISO | A7_DIAL_EV_INACTIVE | A7_DIAL_IDLE_LIVE_VIEW;
+static uint32_t dial_ms;
+
+static int tick(int pos, unsigned flags) {
+    dial_ms += 50;
+    struct a7_fl_dial_sample sample = {dial_ms, pos, flags};
+    return a7_fl_dial_input(&sample);
+}
+
+static int settle(int pos, unsigned flags) {
+    check(tick(pos, flags) == A7_DIAL_UNCHANGED, "first reading cannot apply");
+    check(tick(pos, flags) == A7_DIAL_UNCHANGED, "50 ms cannot apply");
+    return tick(pos, flags);
+}
+
+static void dial_flow(const A7FLColorParams *zero, const int zcurve[5]) {
+    static const int slots[] = {1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9};
+    static const unsigned guards[] = {A7_DIAL_POSITION_VALID, A7_DIAL_STILL_M,
+        A7_DIAL_FIXED_ISO, A7_DIAL_EV_INACTIVE, A7_DIAL_IDLE_LIVE_VIEW};
+    int fn = -1, menu = -1;
+    unsigned sw = slot_writes, ww = work_writes, cw = custom_writes, pv = preview_requests;
+    check(settle(4, eligible) == A7_DIAL_UNCHANGED, "parked dial at boot");
+    for (unsigned i = 0; i < sizeof guards / sizeof guards[0]; i++) {
+        check(tick(6, eligible) == 0, "start pending change");
+        check(settle(6, eligible & ~guards[i]) == 0, "cancel on ineligible reading");
+        check(settle(7, eligible & ~guards[i]) == 0, "ignore rotation while ineligible");
+        check(settle(7, eligible) == 0, "no replay on re-entry");
+    }
+    check(settle(-10, eligible) == 0 && settle(10, eligible) == 0, "reject bad position");
+    check(settle(0, eligible) == 0 && tick(-4, eligible) == 0, "pending before sleep");
+    dial_ms += 5000;
+    check(settle(-4, eligible) == 0, "wake does not complete an old change");
+    check(a7_fl_dial_input(0) == 0 && settle(0, eligible) == 0, "lost sample re-arms");
+    check(tick(1, eligible) == 0 && tick(2, eligible) == 0 && settle(0, eligible) == 0,
+          "bounce back to original detent");
+    mock_cs_inhibited = 1;
+    check(settle(1, eligible) == A7_DIAL_REJECTED, "inhibited Creative Style");
+    mock_cs_inhibited = 0;
+    check(settle(1, eligible) == 0, "never retry a rejected move on a timer");
+    check(slot_writes == sw && work_writes == ww && custom_writes == cw &&
+          preview_requests == pv, "ignored dial readings cause zero writes or refreshes");
+
+    for (int pos = -9; pos <= 9; pos++) {
+        int want = slots[pos + 9];
+        check(settle(pos, eligible) == A7_DIAL_APPLIED, "settled position selected");
+        check(call_cs_get1(&fn) && fn == want, "dial and Fn agree");
+        check(get_value(0x7000, &menu) && menu == want, "dial and Creative Look menu agree");
+        check(!a7_fl_status()->dirty && !a7_fl_status()->fault, "clean switch");
+        verify_live_tables((unsigned)want, zero, zcurve, "19 detents exact preview and capture");
+        sw = slot_writes; ww = work_writes; cw = custom_writes; pv = preview_requests;
+        check(settle(pos, eligible) == 0 && sw == slot_writes && ww == work_writes &&
+              cw == custom_writes && pv == preview_requests, "parked dial does no work");
+    }
+    check(tick(8, eligible) == 0 && tick(7, eligible) == 0 && settle(6, eligible) == 1 &&
+          preview_requests == pv + 1, "fast spin applies only the last position");
+    check(tick(-1, eligible) == 0 && call_cs_set1(4) && settle(-1, eligible) == 0 &&
+          call_cs_get1(&fn) && fn == 4, "Fn wins over a pending change");
+    check(tick(-2, eligible) == 0 && call_cs_set5(2, 0, 0, 0, 0) && settle(-2, eligible) == 0 &&
+          call_cs_get1(&fn) && fn == 2, "Fn five-parameter selection also wins");
+    check(settle(0, eligible) == 1, "return to Standard");
+    verify_live_tables(0, zero, zcurve, "dial restores factory tables");
+}
+#endif
+
 void guest_main(void) {
     *(volatile uint32_t *)0x43ffe008 = 0x5f000000u;
     setup_backup_tables(a7_pkg_original[0], a7_pkg_original[1], a7_pkg_original[2]);
@@ -538,6 +607,9 @@ void guest_main(void) {
     A7FLColorParams zero = {0, 0, 0, 0, 0};
     int zcurve[5] = {0, 0, 0, 0, 0};
     verify_live_tables(0, &zero, zcurve, "initial Off matches stock 4.04");
+#ifdef A7_FL_GFX_DIAL
+    dial_flow(&zero, zcurve);
+#endif
     for (unsigned slot = 1; slot <= 9; slot++) {
         check(set_value(0x7000, (int)slot), "select GFX look");
         int readback = -1;
@@ -557,6 +629,11 @@ void guest_main(void) {
 
     /* Unsaved edit on ACROS followed by Cancel restores saved ACROS */
     check(set_value(0x7001, -5 + 9), "unsaved ACROS contrast -5");
+#ifdef A7_FL_GFX_DIAL
+    check(a7_fl_dial_input(0) == 0 && settle(0, eligible) == 0 &&
+          settle(3, eligible) == A7_DIAL_REJECTED && a7_fl_status()->dirty,
+          "dial cannot save or discard an unsaved ACROS edit");
+#endif
     check(a7_fl_cancel() == 0, "cancel ACROS edit");
     verify_live_tables(9, &c_acros, k_acros, "cancel restores saved ACROS");
 
@@ -582,10 +659,28 @@ void guest_main(void) {
     check(dialog_commit && sd_file_count == 1 && sd_select_cb(0) == 0 && confirm_dialog() == 0, "import FL9-based SD recipe");
     check(look->children[0]->children[0]->count == 11, "mode selector grew to 11");
     check(str_eq(custom_names(A7_FL_CUSTOM_TITLE_FIRST + 3), "ACROS Punch"), "imported slot 10 name");
+#ifdef A7_FL_GFX_DIAL
+    check(a7_fl_dial_input(0) == 0 && settle(0, eligible) == 0 &&
+          settle(-1, eligible) == A7_DIAL_APPLIED, "ACROS with imported variant present");
+    verify_live_tables(9, &c_acros, k_acros, "select seeded ACROS with saved edits");
+    check(settle(4, eligible) == A7_DIAL_APPLIED, "dial selects saved Classic Neg.");
+    verify_live_tables(4, &c_cn, k_cn, "dial preserves Classic Neg. edits");
+#endif
     check(set_value(0x7000, 10), "select imported FL9 recipe");
     A7FLColorParams c_imp = {5, 2, -3, 1, 0};
     int k_imp[5] = {-2, -1, 1, 2, 1};
     verify_live_tables(9, &c_imp, k_imp, "imported FL9 recipe exact tables");
+#ifdef A7_FL_GFX_DIAL
+    check(exec_action(0x7009) && confirm_dialog() == 0, "save imported variant");
+    unsigned pv_imported = preview_requests;
+    check(a7_fl_dial_input(0) == 0 && settle(0, eligible) == 0 &&
+          settle(9, eligible) == A7_DIAL_APPLIED, "leave imported ACROS for seeded ACROS");
+    verify_live_tables(9, &c_acros, k_acros, "seeded ACROS replaces imported ACROS");
+    check(preview_requests == pv_imported + 1, "refresh after same-base import");
+    check(set_value(0x7000, 10), "return to the imported variant from the menu");
+    verify_live_tables(9, &c_imp, k_imp, "imported recipe unchanged by dial");
+    put("GFX_DIAL_SIMULATION_PASSED: 19 positions, eligibility, Fn priority, edits, SD isolation\n");
+#endif
 
     /* Delete imported slot 10 and confirm fallback to saved Classic Neg., then Off -> stock 4.04 */
     check(exec_action(0x7013) && confirm_dialog() == 0, "delete imported slot 10");
