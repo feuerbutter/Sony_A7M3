@@ -1,8 +1,8 @@
 # Sony α7 III · GFX Creative Look
 
-> **Exposure dial experiment · awaiting camera measurements.** The optional 4.04 reader, observation mode and calibrated selector are implemented. ARM tests use simulated switch data. [See the dial chart and calibration procedure](docs/gfx-dial.md). The `main` branch preserves working Fn v4.
+> **Exposure dial experiment · awaiting native switch measurements.** A [live PC Remote test](docs/gfx-dial.md#live-pc-remote-comparison) found that the exposure reading cannot reliably track the dial in fixed-ISO M. The optional 4.04 reader and selector have passed ARM tests with simulated switch data. The `main` branch preserves working Fn v4.
 >
-> **曝光补偿转盘实验** 已实现 4.04 转盘读取、观测和校准逻辑，已通过模拟输入测试，尚待实机测量。仅在静态照片 M 档、固定 ISO 下切换标准和九种 GFX 外观。原有 Fn v4 保存在主分支。
+> **曝光补偿转盘实验** 实机测试发现，在 M 档固定 ISO 时，电脑遥控读取的曝光补偿值无法可靠反映转盘位置。机内读取与切换逻辑已通过模拟测试，尚待实测原始开关信号。原有 Fn v4 保存在主分支。
 
 **This fork preserves the working Fn v4 source for ILCE-7M3 firmware 4.04.** Select Creative Style in Fn to switch between Standard and nine GFX-inspired looks. Standard turns off the GFX treatment. The original menu and release notes below describe [the upstream project](https://github.com/robinshie/Sony_A7M3).
 

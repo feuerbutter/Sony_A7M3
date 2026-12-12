@@ -52,6 +52,22 @@ The [offline build](../research/fuji_gfx9_build.py) uses `--fn-creative-style --
 
 The results retain `physical_dial_verified=false` and `flash_ready=false`. A candidate built with synthetic data is for offline tests only. Never transfer a test profile to a camera.
 
+## Live PC Remote comparison
+
+A physical ILCE-7M3 running Fn v4 was checked using Sony PC Remote and libgphoto2 2.5.34. The camera was set to stills M with ISO 100. The operator turned the dial to +1 EV, kept it there while changing modes to A and back to M, then returned it to zero. The host read settings only. The table lists the relevant changes during this comparison.
+
+| Elapsed time | Exposure program | Reported compensation | PTP 0x5010 |
+| ---: | --- | ---: | ---: |
+| 0.0 s | M | 0 EV | 0 |
+| 96.8 s | S, passing through | +1 EV | 1000 |
+| 97.3 s | A | +1 EV | 1000 |
+| 107.6 s | M, first reading after return | +1 EV | 1000 |
+| 108.4 s | M | 0 EV | 0 |
+
+The first +1 EV report arrived as the camera left M. On returning to M, the first reading still showed +1 EV. The next reported change was 0 EV about 0.8 seconds later. These times describe host readings. The operator confirmed the physical movements, but the clicks had no independent timestamps. The test did not measure the raw dial switches.
+
+**Keep the PC Remote exposure field out of the dial selector.** It did not reliably identify the parked position in fixed-ISO M. This agrees with [Sony's description of exposure compensation](https://helpguide.sony.net/ilc/1720/v1/en/contents/TP0001653135.html). The result leaves the native switch pair untested. A card with only the 27-byte marker contains no measurements.
+
 ## Physical observation protocol
 
 This procedure requires an observation build already running in a supervised hardware test. The existing Fn v4 installation cannot record these values. No installer is included.
