@@ -101,6 +101,119 @@ $('editor-form').onsubmit = event => {
   });
 };
 $('download-recipe').onclick = () => action(async () => { const result = await api('encode', draft()); download(result.filename, result.text); log('已请求浏览器另存配方：' + result.filename); });
+
+function samplePicker(side) {
+  const cell = node('td'), frame = node('div', '尚未选择', 'frame');
+  const file = node('input'), pick = node('button', '选择样片'), remove = node('button', '移除', 'quiet');
+  const caption = node('div', '', 'muted'), error = node('div', '', 'error');
+  file.type = 'file'; file.accept = 'image/jpeg,image/png,image/webp'; file.hidden = true;
+  pick.setAttribute('aria-label', '选择样片 ' + side);
+  remove.setAttribute('aria-label', '移除样片 ' + side);
+  remove.hidden = true;
+  error.setAttribute('role', 'alert');
+  caption.setAttribute('role', 'status');
+  cell.append(frame, pick, file, remove, caption, error);
+  $('samples').append(cell);
+
+  function clear() {
+    if (frame.firstElementChild) URL.revokeObjectURL(frame.firstElementChild.src);
+    frame.textContent = '尚未选择';
+    file.value = ''; remove.hidden = true; pick.textContent = '选择样片';
+    pick.setAttribute('aria-label', '选择样片 ' + side);
+    caption.textContent = error.textContent = '';
+    $('framing').hidden = !$('samples').querySelector('img');
+  }
+  remove.onclick = () => { clear(); pick.focus(); };
+  pick.onclick = () => file.click();
+  file.onchange = async () => {
+    const photo = file.files[0];
+    if (!photo) return;
+    const image = new Image();
+    image.alt = side + ' 自选样片 · ' + photo.name;
+    image.src = URL.createObjectURL(photo);
+    try {
+      await image.decode();
+      // The dialog or recipe may have changed during decoding.
+      if (file.files[0] !== photo) return;
+      clear();
+      frame.replaceChildren(image);
+      caption.textContent = photo.name;
+      remove.hidden = $('framing').hidden = false;
+      pick.textContent = '更换样片';
+      pick.setAttribute('aria-label', '更换样片 ' + side);
+    } catch {
+      if (file.files[0] === photo) {
+        file.value = '';
+        error.textContent = '无法显示，请选用 JPEG、PNG 或 WebP。';
+      }
+    } finally {
+      if (!image.isConnected) URL.revokeObjectURL(image.src);
+    }
+  };
+  return clear;
+}
+
+const clearSampleA = samplePicker('A'), clearSampleB = samplePicker('B');
+$('crop').onchange = () => $('samples').classList.toggle('crop', $('crop').checked);
+$('comparison').onclose = () => {
+  clearSampleA(); clearSampleB();
+  $('crop').checked = false;
+  $('samples').classList.remove('crop');
+};
+
+$('compare').onclick = () => {
+  const looks = recipes.map(row => row.recipe);
+  if (looks.length < 2) return;
+  const a = $('look-a'), b = $('look-b');
+  $('draft-warning').hidden = true;
+  if (hasDraft()) {
+    try { looks.push(draft().recipe); }
+    catch { $('draft-warning').hidden = false; }
+  }
+  for (const select of [a, b]) {
+    select.replaceChildren(...looks.map((look, i) => {
+      const prefix = i === recipes.length ? '未应用草稿 · ' : '';
+      return node('option', prefix + look.name + ' · ' + look.id);
+    }));
+  }
+  if (selected.size === 2) {
+    [a.selectedIndex, b.selectedIndex] = selected;
+  } else if (looks.length > recipes.length) {
+    a.selectedIndex = editing;
+    b.selectedIndex = recipes.length;
+  } else {
+    a.selectedIndex = selected.size === 1 ? [...selected][0] : Math.max(editing, 0);
+    const reference = looks[a.selectedIndex];
+    const sameBase = looks.findIndex(look => look !== reference && look.base === reference.base);
+    const different = looks.findIndex(look => fields.some(f => look.parameters[f.key] !== reference.parameters[f.key]));
+    b.selectedIndex = sameBase >= 0 ? sameBase : different >= 0 ? different : (a.selectedIndex + 1) % looks.length;
+  }
+
+  function render() {
+    for (const [side, other] of [[a, b], [b, a]]) {
+      Array.from(side.options).forEach((option, i) => option.disabled = i === other.selectedIndex);
+    }
+    const left = looks[a.selectedIndex], right = looks[b.selectedIndex];
+    $('base-a').textContent = left.base;
+    $('base-b').textContent = right.base;
+    const changed = fields.filter(f => left.parameters[f.key] !== right.parameters[f.key]);
+    $('differences').textContent = changed.length
+      ? `参数差异 · ${changed.length} / ${fields.length} 项`
+      : `${fields.length} 项参数均相同` + (left.base === right.base ? '' : '，基础配色不同');
+    $('changed-settings').replaceChildren(...changed.map(f => {
+      const value = n => node('td', f.low < 0 && n > 0 ? '+' + n : n);
+      const row = node('tr'), label = node('th', f.label);
+      label.scope = 'row';
+      row.append(label, value(left.parameters[f.key]), value(right.parameters[f.key]));
+      return row;
+    }));
+  }
+  a.onchange = () => { clearSampleA(); render(); };
+  b.onchange = () => { clearSampleB(); render(); };
+  render();
+  $('comparison').showModal();
+};
+
 function setCards(cards) {
   $('card-options').replaceChildren(...cards.map(c => { const o = document.createElement('option'); o.value = c; return o; }));
   if (cards.length === 1 && !$('card-path').value) $('card-path').value = cards[0];
