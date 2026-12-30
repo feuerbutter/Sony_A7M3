@@ -5,7 +5,7 @@
 #ifdef A7_FL_GFX_DIAL_OBSERVE
 #include "a7-fl-sd-files.h"
 extern void a7_fl_sd_test_api(const struct a7_sd_api *);
-extern void a7_fl_sd_test_writer(int (*)(void *,long,int),
+extern void a7_fl_sd_test_writer(int (*)(void *,int64_t,int),
                                  unsigned (*)(const void *,unsigned,unsigned,void *));
 extern void fixture_sd_action(void);
 #endif
@@ -30,7 +30,8 @@ static struct {
     int32_t (*values)[10];
 } input = {{0}, keys, 0, 0, values};
 
-static void *input_instance(void) {
+static int input_refs, input_acquires;
+static void *sync_input(void) {
     const int ids[] = {A7_KEY_CAPTURE, A7_KEY_LOCK, A7_KEY_MODE, A7_KEY_EV1, A7_KEY_EV2};
     const int states[] = {capture, lock, mode, ev.first, ev.second};
     input.count = 0;
@@ -41,6 +42,12 @@ static void *input_instance(void) {
     }
     return &input;
 }
+static void *input_instance(void) {
+    input_refs++;
+    input_acquires++;
+    return sync_input();
+}
+static void input_release(void) { input_refs--; }
 static int top(void *obj) { return obj == &object ? layer : -1; }
 static int menu(void) { return ui & A7_MENU; }
 static int fn(void) { return ui & A7_FN; }
@@ -58,7 +65,7 @@ static void destroy(void *list) { (void)list; destroyed++; }
 static int query(const char *topic, int request, void *list, const void *in) {
     if (drop || in || topic[0] != '@' || topic[1] != 'M' || topic[2] != '0' ||
         topic[3] != '0' || topic[4] != 'B' || topic[5]) return 0;
-    if (torn && request == 72) { lock ^= 1; input_instance(); }
+    if (torn && request == 72) { lock ^= 1; sync_input(); }
     ((uint32_t *)list)[0] = (unsigned)request;
     return 1;
 }
@@ -91,13 +98,14 @@ static int remove_alarm(void *manager, void *record) {
 }
 static void run(unsigned count) {
     while (count-- && callback) {
+        sync_input();
         ms += 50;
         polls++;
         callback(&object, 0, context);
     }
 }
 static const struct a7_dial_reader reader = {
-    input_instance, dial_cache, instance, top, {menu,fn,quick,play,movie,caution,shooting},
+    input_instance, input_release, dial_cache, instance, top, {menu,fn,quick,play,movie,caution,shooting},
     init, destroy, get, query, dial_numeric, dial_auto
 };
 static const struct a7_dial_clock timer = {&object, add, remove_alarm, now, thread};
@@ -105,6 +113,7 @@ static struct a7_dial_profile fixture;
 
 void a7_dial_native_begin(uintptr_t base, int (*readable)(void *,uintptr_t,unsigned), void *opaque) {
     (void)base; (void)readable; (void)opaque;
+    if (a7_dial_status() == A7_DIAL_OBSERVING || a7_dial_status() == A7_DIAL_RUNNING) return;
     const struct a7_dial_profile *profile = A7_DIAL_LOCAL_PROFILE;
     if (profile) fixture = *profile;
     else {
@@ -117,17 +126,19 @@ void a7_dial_native_begin(uintptr_t base, int (*readable)(void *,uintptr_t,unsig
     mode = fixture.mode; exposure = fixture.exposure; layer = fixture.layer;
     lock = fixture.lock; capture = fixture.capture;
     ev = fixture.positions[9]; iso = 11;
-    a7_dial_start(&reader, &timer, 0);
+    a7_dial_start(&reader, &timer, profile);
 }
 
 #define REQUIRE(x) do { if (!(x)) return __LINE__; } while (0)
 #ifdef A7_FL_GFX_DIAL_OBSERVE
 static unsigned char card[16384] = "A7 GFX dial observation v1\n";
 static unsigned card_size = sizeof("A7 GFX dial observation v1\n") - 1, cursor;
-static uint32_t mounted(void) { return 1; }
+static uint32_t mount_mask = 1u;
+static char mount_drive = 'A';
+static uint32_t mounted(void) { return mount_mask; }
 static int first(const char *path, unsigned flags, void *entry) {
     (void)entry;
-    return path[0] != 'A' || flags != 128;
+    return path[0] != mount_drive || flags != 128;
 }
 static const unsigned char *drive(void *entry) {
     static const unsigned char info[11] = {[10] = 'Z'};
@@ -152,8 +163,8 @@ static unsigned append(const void *buf, unsigned size, unsigned count, void *fil
     card_size = cursor;
     return count;
 }
-static int seek_marker(void *f, long offset, int whence) {
-    return f != card || offset != (long)card_size || whence != 0;
+static int seek_marker(void *f, int64_t offset, int whence) {
+    return f != card || offset != (int64_t)card_size || whence != 0;
 }
 static int end(void *f) { return f == card && cursor == card_size; }
 static int fail_close;
@@ -196,7 +207,10 @@ static int test_export(void (*put)(const char *)) {
     card[0] = 'X';
     REQUIRE(!a7_dial_export(&sd, seek_marker, append) && card_size == original);
     card[0] = 'A';
+    /* Verify export succeeds when the card is mounted on drive B (not A). */
+    mount_mask = 2u; mount_drive = 'B';
     REQUIRE(a7_dial_export(&sd, seek_marker, append) == 1);
+    mount_mask = 1u; mount_drive = 'A';
     REQUIRE(card_size == original + 3 * sizeof(struct a7_dial_row) + 4);
     REQUIRE(card[card_size - 4] == 'E' && card[card_size - 1] == '1');
     unsigned saved = card_size;
@@ -208,7 +222,14 @@ static int test_export(void (*put)(const char *)) {
 #else
     REQUIRE(!a7_dial_export(&sd, seek_marker, append) && card_size == original);
 #endif
-    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback);
+    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback && input_refs == 0);
+
+    /* Verify early export finalizes an active observation cleanly before 180s. */
+    REQUIRE(a7_dial_start(&reader, &timer, 0) && input_refs == 1);
+    run(6);
+    prepare("A7 GFX dial observation v1\n");
+    REQUIRE(a7_dial_export(&sd, seek_marker, append) == 1);
+    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback && input_refs == 0);
 
     /* Exercise the full three-minute recording. These are virtual ticks,
      * including the final parked dial while working through the controls. */
@@ -230,13 +251,13 @@ static int test_export(void (*put)(const char *)) {
         ui = 0; run(10);
     }
     ui = A7_MENU; run((deadline - ms) / 50);
-    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback);
+    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback && input_refs == 0);
     a7_fl_sd_test_api(&sd);
     a7_fl_sd_test_writer(seek_marker, append);
     prepare("A7 GFX dial observation v1\n");
     fixture_sd_action();
     REQUIRE(card_size == original + (unsigned)a7_dial_trace_copy(0, 0) * sizeof(struct a7_dial_row) + 4);
-    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback);
+    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback && input_refs == 0);
 #ifdef A7_FL_GFX_DIAL_TRIAL
     int failure = check_calibration();
     if (failure) return failure;
@@ -264,32 +285,41 @@ static int test_export(void (*put)(const char *)) {
 
 int a7_dial_fixture_test(int (*active)(int *), void (*put)(const char *)) {
     int selected = -1;
-    REQUIRE(a7_dial_status() == A7_DIAL_OBSERVING && callback);
+    const struct a7_dial_profile *compiled = A7_DIAL_LOCAL_PROFILE;
     REQUIRE(dial_numeric(11) == 100 && dial_numeric(59) == 100 && dial_numeric(77) == 204800);
     REQUIRE(dial_auto(0) && dial_auto(58) && !dial_auto(11));
-    REQUIRE(dial_cache(input_instance(), -1, 0) == A7_KEY_UNKNOWN);
-    run(8);
-    ev = fixture.positions[10];
-    run(8);
-    REQUIRE(active(&selected) && selected == 0 && a7_dial_trace_copy(0, 0) < 0);
-    ms += 180000;
-    run(1);
-    REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback);
-    struct a7_dial_row rows[3];
-    REQUIRE(a7_dial_trace_copy(rows, 3) == 3 && rows[0].samples == 8 && rows[1].samples == 8);
-    REQUIRE(rows[0].raw.iso == 100 && rows[1].raw.ev.first == ev.first);
+    REQUIRE(dial_cache(sync_input(), -1, 0) == A7_KEY_UNKNOWN);
+    REQUIRE(input_refs == 1);
+    if (!compiled) {
+        REQUIRE(a7_dial_status() == A7_DIAL_OBSERVING && callback);
+        run(8);
+        ev = fixture.positions[10];
+        run(8);
+        REQUIRE(active(&selected) && selected == 0 && a7_dial_trace_copy(0, 0) < 0);
+        ms += 180000;
+        run(1);
+        REQUIRE(a7_dial_status() == A7_DIAL_COMPLETE && !callback && input_refs == 0);
+        struct a7_dial_row rows[3];
+        REQUIRE(a7_dial_trace_copy(rows, 3) == 3 && rows[0].samples == 8 && rows[1].samples == 8);
+        REQUIRE(rows[0].raw.iso == 100 && rows[1].raw.ev.first == ev.first);
 #ifdef A7_FL_GFX_DIAL_OBSERVE
-    int failure = test_export(put);
-    if (failure) return failure;
+        int failure = test_export(put);
+        if (failure) return failure;
 #else
-    (void)put;
+        (void)put;
 #endif
 #ifndef A7_FL_GFX_DIAL_TRIAL
-    struct a7_dial_profile bad = fixture;
-    bad.positions[4] = bad.positions[3];
-    REQUIRE(!a7_dial_start(&reader, &timer, &bad) && !callback);
-    REQUIRE(a7_dial_start(&reader, &timer, &fixture));
+        struct a7_dial_profile bad = fixture;
+        bad.positions[4] = bad.positions[3];
+        REQUIRE(!a7_dial_start(&reader, &timer, &bad) && !callback);
+        REQUIRE(a7_dial_start(&reader, &timer, &fixture));
 #endif
+    } else {
+        (void)put;
+        REQUIRE(a7_dial_status() == A7_DIAL_RUNNING && callback);
+        /* Verify A7_SHOOTING (bit 64) sticky latch after shutter press does NOT block live dial! */
+        ui = A7_SHOOTING;
+    }
     run(3);
     REQUIRE(active(&selected) && selected == 0);
     const int slots[] = {1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9};
@@ -304,6 +334,7 @@ int a7_dial_fixture_test(int (*active)(int *), void (*put)(const char *)) {
     }
     ev = fixture.positions[18]; run(3);
     REQUIRE(active(&selected) && selected == 9);
+    ui = 0;
     int *controls[] = {&mode, &exposure, &layer, &lock, &capture, &ui, &drop};
     for (unsigned i = 0; i < sizeof controls / sizeof controls[0]; ++i) {
         *controls[i] ^= 1;
@@ -312,6 +343,15 @@ int a7_dial_fixture_test(int (*active)(int *), void (*put)(const char *)) {
         run(4);
         REQUIRE(active(&selected) && selected == 9);
     }
+    /* Real A7M3 4.04 shutter press sets lock/capture (blocked) and leaves bit 64 latched after release. */
+    lock = 1; capture = 1; ev = fixture.positions[11]; run(4);
+    lock = 0; capture = 0; ui = A7_SHOOTING; run(4);
+    REQUIRE(active(&selected) && selected == 9);
+    ev = fixture.positions[12]; run(3);
+    REQUIRE(active(&selected) && selected == 3);
+    ev = fixture.positions[18]; run(3);
+    REQUIRE(active(&selected) && selected == 9);
+    ui = 0;
     iso = 0; ev = fixture.positions[12]; run(4);
     iso = 58; ev = fixture.positions[13]; run(4);
     iso = 11; run(4);
@@ -324,11 +364,11 @@ int a7_dial_fixture_test(int (*active)(int *), void (*put)(const char *)) {
     iso = 77; ev = fixture.positions[9]; run(3);
     REQUIRE(active(&selected) && selected == 0);
     wrong = 1; run(1); wrong = 0;
-    REQUIRE(!callback && a7_dial_status() == A7_DIAL_THREAD_ERROR);
-    REQUIRE(a7_dial_start(&reader, &timer, 0));
+    REQUIRE(!callback && a7_dial_status() == A7_DIAL_THREAD_ERROR && input_refs == 0);
+    REQUIRE(a7_dial_start(&reader, &timer, 0) && input_refs == 1);
     a7_dial_stop();
-    REQUIRE(!callback && a7_dial_status() == A7_DIAL_STOPPED);
-    REQUIRE(constructed == destroyed && polls > 100);
+    REQUIRE(!callback && a7_dial_status() == A7_DIAL_STOPPED && input_refs == 0);
+    REQUIRE(constructed == destroyed && polls > 100 && input_acquires <= 7);
 #ifdef A7_FL_GFX_DIAL_TRIAL
     put("GFX_DIAL_TRIAL_PASSED: measured in RAM from simulated turns, both directions, export consent\n");
 #endif

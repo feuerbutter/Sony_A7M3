@@ -49,7 +49,7 @@ static const char *(*custom_names)(uint32_t);
 static unsigned char custom_disk[2][A7_CUSTOM_RECORD_BYTES];
 static unsigned custom_sizes[2], custom_writes;
 static int custom_exists[2];
-#ifndef A7_FL_TEST_FUJI9_COLD_BOOT
+#if !defined(A7_FL_TEST_FUJI9_COLD_BOOT) && !defined(A7_FL_HIDE_MENU_ENTRY)
 static unsigned sd_position;
 static unsigned char sd_device[16];
 #endif
@@ -80,7 +80,8 @@ static uint8_t mock_bk4_style_code(void) {
 }
 
 static int wrap_backup_size(uint32_t id) {
-    if (id == 0x1070175u || id == 0x1070178u || id == 0x1070187u || id == 0x107018au) return 1;
+    if (id == 0x1070175u || id == 0x1070178u || id == 0x1070187u ||
+        id == 0x107018au || id == 0x1070762u) return 1;
     return api.size(id);
 }
 static int wrap_backup_read(uint32_t id, void *out) {
@@ -89,6 +90,7 @@ static int wrap_backup_read(uint32_t id, void *out) {
     if (id == 0x1070178u) { b[0] = (uint8_t)(int8_t)mock_cs_isp_c; return 1; }
     if (id == 0x1070187u) { b[0] = (uint8_t)(int8_t)mock_cs_isp_s; return 1; }
     if (id == 0x107018au) { b[0] = (uint8_t)(int8_t)mock_cs_isp_sh; return 1; }
+    if (id == 0x1070762u) { b[0] = (uint8_t)mock_cs_isp_box; return 1; }
     return api.read(id, out);
 }
 
@@ -144,6 +146,80 @@ static int mock_cs_set1(void *self, int val) {
 }
 static void *mock_cs_getter(void) { return mock_cs_obj; }
 
+static uintptr_t mock_gen_got_slot;
+static uintptr_t mock_disp_got_slot;
+static uint32_t mock_icon_drawn, mock_icon_flag;
+static void *mock_icon_drawn_target;
+static unsigned mock_disp_calls;
+static void *mock_disp_target;
+static uint32_t mock_disp_val;
+static uint8_t mock_gen_icon_obj[64];
+/* Mock Sony widget hierarchy matching ILCE-7M3 4.04 viewUnified2.so + libObj.so:
+ *   ACT_IconColorMode (vtable 0x408c77a8):
+ *     +0x1c0 = main PAS_Icon (vtable 0x408cded0), +0x380 = main GEN_Icon
+ *     +0x5a8 = contrast sub PAS_Icon, +0x768 = sub GEN_Icon
+ *   Fn Menu tile (separate parent): PAS_Icon + 0x1c0 = GEN_Icon */
+static uintptr_t mock_acm_words[0x11a0u / sizeof(uintptr_t)];
+static uintptr_t mock_acm_vtable[84];
+static uint32_t mock_acm_next_icon;
+static uint32_t mock_pas_set_calls, mock_pas_last_icon;
+static void *mock_pas_last_target;
+static uintptr_t mock_fn_pas_words[0x3c0u / sizeof(uintptr_t)];
+static uintptr_t mock_fn_menu_words[16];
+static int mock_acm_attached;
+static uintptr_t mock_acm_vt_val;
+static const uintptr_t mock_pas_vt_val = 0x408cded0u;
+static void *mock_acm_ptr(void) { return (void *)mock_acm_words; }
+static void *mock_acm_main_pas(void) { return (uint8_t *)mock_acm_words + 0x1c0u; }
+static void *mock_acm_main_gen(void) { return (uint8_t *)mock_acm_words + 0x380u; }
+static void *mock_acm_sub_pas(void) { return (uint8_t *)mock_acm_words + 0x5a8u; }
+static void *mock_acm_sub_gen(void) { return (uint8_t *)mock_acm_words + 0x768u; }
+static void *mock_fn_pas_ptr(void) { return (void *)mock_fn_pas_words; }
+static void *mock_fn_gen_ptr(void) { return (uint8_t *)mock_fn_pas_words + 0x1c0u; }
+static void *mock_orig_acm_d1(void *self) { return self; }
+static void mock_orig_acm_d0(void *self) { (void)self; }
+static uintptr_t mock_orig_acm_s61(void *self, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    (void)self; (void)a1; (void)a2; (void)a3;
+    return 1u;
+}
+static uintptr_t mock_orig_acm_s31(void *self, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    (void)a1; (void)a2; (void)a3;
+    *(uint32_t *)((uint8_t *)self + 0x1160u) = mock_acm_next_icon;
+    return 0u;
+}
+static uintptr_t mock_orig_acm_s80(void *self, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    (void)a1; (void)a2; (void)a3;
+    *(uint32_t *)((uint8_t *)self + 0x1160u) = mock_acm_next_icon;
+    return 0u;
+}
+static void mock_pas_set_icon_id(void *pas, uint32_t icon_id) {
+    mock_pas_set_calls++;
+    mock_pas_last_target = pas;
+    mock_pas_last_icon = icon_id;
+}
+static void *mock_widget_get_parent(const void *w) {
+    if (w == mock_acm_main_gen()) return mock_acm_main_pas();
+    if (w == mock_acm_main_pas()) return mock_acm_attached ? mock_acm_ptr() : 0;
+    if (w == mock_acm_sub_gen()) return mock_acm_sub_pas();
+    if (w == mock_acm_sub_pas()) return mock_acm_attached ? mock_acm_ptr() : 0;
+    if (w == mock_fn_gen_ptr()) return mock_fn_pas_ptr();
+    if (w == mock_fn_pas_ptr()) return (void *)mock_fn_menu_words;
+    return 0;
+}
+static void mock_orig_gen_set_image(void *gen_icon, uint32_t id, uint32_t flag) {
+    mock_icon_drawn_target = gen_icon;
+    mock_icon_drawn = id;
+    mock_icon_flag = flag;
+}
+static void call_gen_set_image(void *gen_icon, uint32_t id, uint32_t flag) {
+    ((void (*)(void *, uint32_t, uint32_t))mock_gen_got_slot)(gen_icon, id, flag);
+}
+static void mock_orig_set_disp_state(void *widget, uint32_t disp) {
+    mock_disp_calls++;
+    mock_disp_target = widget;
+    mock_disp_val = disp;
+}
+
 static void init_mock_cs_singleton(void) {
     for (unsigned i = 0; i < 30; i++) mock_cs_vtable[i] = 0;
     for (unsigned i = 0; i < 6; i++) mock_cs_obj[i] = 0;
@@ -158,7 +234,40 @@ static void init_mock_cs_singleton(void) {
     mock_cs_inhibited = 0;
     mock_cs_set5_calls = mock_cs_set1_calls = 0;
     clear(&mock_cycle_report, sizeof(mock_cycle_report));
+    clear(mock_acm_words, sizeof(mock_acm_words));
+    clear(mock_acm_vtable, sizeof(mock_acm_vtable));
+    clear(mock_fn_pas_words, sizeof(mock_fn_pas_words));
+    clear(mock_fn_menu_words, sizeof(mock_fn_menu_words));
+    mock_acm_vtable[0]  = (uintptr_t)mock_orig_acm_d1;
+    mock_acm_vtable[1]  = (uintptr_t)mock_orig_acm_d0;
+    mock_acm_vtable[31] = (uintptr_t)mock_orig_acm_s31;
+    mock_acm_vtable[61] = (uintptr_t)mock_orig_acm_s61;
+    mock_acm_vtable[80] = (uintptr_t)mock_orig_acm_s80;
+    mock_acm_vt_val = (uintptr_t)mock_acm_vtable;
+    mock_acm_next_icon = 0u;
+    mock_pas_set_calls = mock_pas_last_icon = 0u;
+    mock_pas_last_target = 0;
+    *(uintptr_t *)mock_acm_ptr() = mock_acm_vt_val;
+    *(uintptr_t *)((uint8_t *)mock_acm_ptr() + 28u) = (uintptr_t)mock_acm_ptr();
+    *(uintptr_t *)mock_acm_main_pas() = mock_pas_vt_val;
+    *(uintptr_t *)((uint8_t *)mock_acm_main_pas() + 16u) = ((uintptr_t)mock_acm_ptr() + 4u) | 1u;
+    *(uintptr_t *)mock_acm_sub_pas() = mock_pas_vt_val;
+    *(uintptr_t *)((uint8_t *)mock_acm_sub_pas() + 16u) = ((uintptr_t)mock_acm_ptr() + 4u) | 1u;
+    *(uintptr_t *)mock_fn_pas_ptr() = mock_pas_vt_val;
+    *(uintptr_t *)mock_fn_menu_words = 0x40999998u;
+    mock_acm_attached = 1;
     a7_fl_cs_hook_test_getter(mock_cs_getter);
+    mock_gen_got_slot = (uintptr_t)mock_orig_gen_set_image;
+    mock_disp_got_slot = (uintptr_t)mock_orig_set_disp_state;
+    mock_icon_drawn = mock_icon_flag = 0;
+    mock_icon_drawn_target = 0;
+    mock_disp_calls = 0;
+    mock_disp_target = 0;
+    mock_disp_val = 0;
+    a7_fl_cs_hook_test_gen_icon(&mock_gen_got_slot, mock_orig_gen_set_image,
+                                &mock_disp_got_slot, mock_orig_set_disp_state,
+                                mock_widget_get_parent, mock_pas_vt_val, mock_acm_vt_val);
+    a7_fl_cs_hook_test_acm(mock_acm_vtable, mock_pas_set_icon_id);
 }
 static int call_cs_get1(int *val) {
     uintptr_t *vt = (uintptr_t *)mock_cs_obj[0];
@@ -217,7 +326,7 @@ int a7_fl_preview_request(uintptr_t base, const struct a7_fl_api *a,
     preview_requests++;
     return 1;
 }
-#ifndef A7_FL_TEST_FUJI9_COLD_BOOT
+#if !defined(A7_FL_TEST_FUJI9_COLD_BOOT) && !defined(A7_FL_HIDE_MENU_ENTRY)
 static int confirm_dialog(void) {
     int (*c)(void) = dialog_commit;
     dialog_commit = 0;
@@ -249,11 +358,13 @@ void mock_action_flag(int value) { check(value == 1, "action flag"); action_flag
 static int stock_action(void *manager, int id) { (void)id; check(manager == manager_words, "stock action"); stock_actions++; return 1; }
 static int stock_condition(void *manager, int id, int value) { (void)id; (void)value; check(manager == manager_words, "stock cond"); action_fallbacks++; return 1; }
 
+#ifndef A7_FL_HIDE_MENU_ENTRY
 #ifndef A7_FL_TEST_FUJI9_COLD_BOOT
 static int set_value(int id, int value) { uintptr_t *vt = (uintptr_t *)manager_words[0]; return ((int (*)(void *, int, int))vt[17])(manager_words, id, value); }
 static int exec_action(int id) { uintptr_t *vt = (uintptr_t *)manager_words[0]; return ((int (*)(void *, int))vt[21])(manager_words, id); }
 #endif
 static int get_value(int id, int *value) { uintptr_t *vt = (uintptr_t *)manager_words[0]; return ((int (*)(void *, int, int *))vt[3])(manager_words, id, value); }
+#endif
 
 static int store_read(void *ctx, unsigned slot, uint8_t *buf, unsigned cap, unsigned *len) {
     (void)ctx; check(slot < 2 && cap >= 128, "store read bounds");
@@ -290,7 +401,7 @@ static int mock_identity(void *o) { (void)o; return 1; }
 static int mock_event(void *o, enum a7_fl_platform_event e) { (void)o; (void)e; return event_ok; }
 static int mock_readable(void *o, uintptr_t p, unsigned n) { (void)o; return p != 0 && n > 0; }
 
-#if !defined(A7_FL_TEST_FUJI9_COLD_BOOT) || defined(A7_FL_GFX_DIAL_OBSERVE)
+#if (!defined(A7_FL_TEST_FUJI9_COLD_BOOT) || defined(A7_FL_GFX_DIAL_OBSERVE)) && !defined(A7_FL_HIDE_MENU_ENTRY)
 void fixture_sd_action(void) {
     *(uint32_t *)(action_view + 0x130) = 1;
     *(uintptr_t *)(action_view + 0x150) = (uintptr_t)manager_words;
@@ -300,7 +411,7 @@ void fixture_sd_action(void) {
 }
 #endif
 
-#ifndef A7_FL_TEST_FUJI9_COLD_BOOT
+#if !defined(A7_FL_TEST_FUJI9_COLD_BOOT) && !defined(A7_FL_HIDE_MENU_ENTRY)
 /* SD card mock for testing import on top of the 3 auto-seeded GFX looks */
 static const char sd_recipe_json[] = "{\"format\":\"A7FL-LOOK/1\",\"id\":\"gfx-acros-punch\",\"name\":\"ACROS Punch\",\"base\":\"FL9\",\"parameters\":{\"contrast\":5,\"highlights\":2,\"shadows\":-3,\"fade\":1,\"saturation\":0,\"sharpness\":0,\"sharpness_range\":3,\"clarity\":0,\"grain\":0,\"halation\":0,\"black\":-2,\"curve_shadow\":-1,\"midtone\":1,\"curve_highlight\":2,\"white\":1,\"vignette\":0}}";
 static int sd_first(const char *p, unsigned flags, void *info) {
@@ -329,11 +440,13 @@ static int sd_eof(void *f) { (void)f; return sd_position == sizeof(sd_recipe_jso
 static int sd_err(void *f) { return sd_eof(f) ? 8 : 0; }
 #endif
 
+#ifndef A7_FL_HIDE_MENU_ENTRY
 static int str_eq(const char *a, const char *b) {
     if (!a || !b) return 0;
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
 }
+#endif
 
 static void init_platform_graph(struct a7_fl_platform *plat) {
     for (unsigned i = 0; i < 28; i++) manager_vtable_words[i] = process_vtable[i] = 0;
@@ -421,9 +534,11 @@ static void setup_backup_tables(const uint8_t *t0, const uint8_t *t1, const uint
 static int native_dial_selection(int *slot) {
     const A7FLColorParams zero = {0};
     const int curve[5] = {0};
+    if (!call_cs_get1(slot) || *slot < 0 || *slot > 9) return 0;
+#ifndef A7_FL_HIDE_MENU_ENTRY
     int menu = -1;
-    if (!call_cs_get1(slot) || *slot < 0 || *slot > 9 ||
-        !get_value(0x7000, &menu) || menu != *slot) return 0;
+    if (!get_value(0x7000, &menu) || menu != *slot) return 0;
+#endif
     verify_live_tables((unsigned)*slot, &zero, curve, "raw switches update preview and capture tables");
     return !a7_fl_status()->dirty && !a7_fl_status()->fault;
 }
@@ -475,7 +590,11 @@ static void dial_flow(const A7FLColorParams *zero, const int zcurve[5]) {
         int want = slots[pos + 9];
         check(settle(pos, eligible) == A7_DIAL_APPLIED, "settled position selected");
         check(call_cs_get1(&fn) && fn == want, "dial and Fn agree");
+#ifndef A7_FL_HIDE_MENU_ENTRY
         check(get_value(0x7000, &menu) && menu == want, "dial and Creative Look menu agree");
+#else
+        (void)menu;
+#endif
         check(!a7_fl_status()->dirty && !a7_fl_status()->fault, "clean switch");
         verify_live_tables((unsigned)want, zero, zcurve, "19 detents exact preview and capture");
         sw = slot_writes; ww = work_writes; cw = custom_writes; pv = preview_requests;
@@ -600,16 +719,67 @@ void guest_main(void) {
 #endif
 
     check(a7_fl_install_prepared(0x40000000u, process_element) == 0, "boot menu install");
+#ifdef A7_FL_HIDE_MENU_ENTRY
+    check(parent.count == 6 && a7_fl_status()->parents == 0, "Creative Look menu hidden on cold boot");
+    /* Verify Live View GOT icon hook maps mode==0 AND mode==1 Std -> ACROS (0x0205c7b6) right from cold boot,
+     * while leaving Fn Menu Std tile (0x0205c7ad) untouched! */
+    call_gen_set_image(mock_gen_icon_obj, 0x0205c092u, 0u);
+    check(mock_icon_drawn == 0x0205c7b6u, "cold boot mode==0 Live View icon shows GFX ACROS");
+    call_gen_set_image(mock_acm_main_gen(), 0x0205c7adu, 0u);
+    check(mock_icon_drawn == 0x0205c7b6u, "cold boot mode==1 Live View icon shows GFX ACROS (attached)");
+    mock_acm_attached = 0;
+    call_gen_set_image(mock_acm_main_gen(), 0x0205c7adu, 0u);
+    check(mock_icon_drawn == 0x0205c7b6u, "cold boot mode==1 Live View icon shows GFX ACROS (pre-attach)");
+    mock_acm_attached = 1;
+    call_gen_set_image(mock_fn_gen_ptr(), 0x0205c7adu, 0u);
+    check(mock_icon_drawn == 0x0205c7adu, "cold boot Fn Menu Std tile stays untouched");
+    check(a7_fl_cs_hook_status()->acm_hook_active == 1, "cold boot ACM vtable active");
+    mock_pas_set_calls = 0;
+    mock_acm_next_icon = 0x0205c7adu;
+    ((uintptr_t (*)(void *, uintptr_t, uintptr_t, uintptr_t))mock_acm_vtable[80])(mock_acm_ptr(), 0u, 0u, 0u);
+    check(mock_pas_set_calls == 1 && mock_pas_last_icon == 0x0205c7b6u &&
+          *(uint32_t *)((uint8_t *)mock_acm_ptr() + 0x1160u) == 0x0205c7b6u,
+          "cold boot slot 80 remaps Std to GFX ACROS (AC)");
+    put("FUJI_GFX9_COLD_BOOT_PASSED: torn worklog recovery + GFX ACROS + hidden menu + Live View icon\n");
+#else
     int cur = -1;
     check(get_value(0x7000, &cur) && cur == 9, "cold boot menu selects slot 9 (GFX ACROS)");
     check(str_eq(custom_names(A7_FL_CUSTOM_TITLE_FIRST + 0), "GFX ASTIA"), "cold boot name 7");
     check(str_eq(custom_names(A7_FL_CUSTOM_TITLE_FIRST + 1), "GFX PRO Neg.Std"), "cold boot name 8");
     check(str_eq(custom_names(A7_FL_CUSTOM_TITLE_FIRST + 2), "GFX ACROS"), "cold boot name 9");
     put("FUJI_GFX9_COLD_BOOT_PASSED: torn worklog recovery + GFX ACROS persistence + menu sync\n");
+#endif
     finish();
 #else
     /* Virgin stock 4.04 boot + all 9 Fujifilm GFX looks + sliders + 5-point curve + SD import + delete */
     check(a7_fl_prepare(&plat) == 0, "virgin prepare");
+#ifdef A7_FL_HIDE_MENU_ENTRY
+    /* Verify cold-boot initialize_color starts dial & CS hook BEFORE MENU is ever opened! */
+    check(a7_fl_initialize_color_prepared() == 0, "virgin cold-boot color init");
+    check(custom_writes == 1, "one-time fuji seed saved to A7CU0");
+    check(a7_fl_cs_hook_status()->active == 1, "CS hook active on cold boot before MENU");
+    A7FLColorParams zero = {0, 0, 0, 0, 0};
+    int zcurve[5] = {0, 0, 0, 0, 0};
+    verify_live_tables(0, &zero, zcurve, "initial Off matches stock 4.04");
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    extern int a7_dial_fixture_test(int (*)(int *), void (*)(const char *));
+    int failure_line = a7_dial_fixture_test(native_dial_selection, put);
+    if (failure_line) {
+        char line[4] = {'0' + failure_line / 100, '0' + failure_line / 10 % 10, '0' + failure_line % 10, 0};
+        put("Dial fixture line "); put(line); put("\n");
+    }
+    check(!failure_line, "raw dial input, clock and Fn integration BEFORE MENU");
+    verify_live_tables(0, &zero, zcurve, "input reader restored Standard");
+    put("GFX_DIAL_READER_PASSED: 4.04 cache and ISO getters, simulated keys, clock, Fn and stop\n");
+#endif
+#ifdef A7_FL_GFX_DIAL
+    dial_flow(&zero, zcurve);
+    put("GFX_DIAL_SIMULATION_PASSED: 19 positions, eligibility, Fn priority, cold-boot dial\n");
+#endif
+    check(a7_fl_install_prepared(0x40000000u, process_element) == 0, "virgin menu install (hidden)");
+    check(!a7_fl_status()->fault && a7_fl_status()->installed && a7_fl_status()->parents == 0 && parent.count == 6,
+          "Creative Look & SD Import cleanly hidden from MENU");
+#else
     check(a7_fl_install_prepared(0x40000000u, process_element) == 0, "virgin install");
     check(!a7_fl_status()->fault && a7_fl_status()->installed, "module installed cleanly");
 
@@ -717,6 +887,7 @@ void guest_main(void) {
     check(set_value(0x7000, 0), "switch Off");
     verify_live_tables(0, &zero, zcurve, "Off restored exact stock 4.04 LUTs");
     check(exec_action(0x7009) && confirm_dialog() == 0, "save Off before Fn sweep");
+#endif
 
 #ifdef A7_FL_CS_HOOK
     /* Comprehensive Fn Menu / Custom Key / Inhibition / Pass-through / Bi-directional Sync tests */
@@ -738,6 +909,7 @@ void guest_main(void) {
             check(mock_cs_isp_style == 0 && mock_cs_isp_box == 0 &&
                   mock_cs_isp_c == 0 && mock_cs_isp_s == 0 && mock_cs_isp_sh == 0,
                   "Fn locked Sony ISP to neutral Standard");
+#ifndef A7_FL_HIDE_MENU_ENTRY
             if (slot == 4) {
                 verify_live_tables(4, &c_cn, k_cn, "Fn slot 4 preserved saved Classic Neg. tweaks");
             } else if (slot == 9) {
@@ -745,11 +917,18 @@ void guest_main(void) {
             } else {
                 verify_live_tables(slot, &zero, zcurve, "Fn slot 1..9 exact preview + AdobeRGB + sRGB");
             }
+#else
+            verify_live_tables(slot, &zero, zcurve, "Fn slot 1..9 exact preview + AdobeRGB + sRGB");
+#endif
             check(!a7_fl_status()->dirty, "Fn switch durably persisted");
             check(call_cs_get7(&s, &b, &c, &sat, &sh, 98, 0) == 1 && s == (int)slot && b == 0, "Fn get7 active");
             check(call_cs_get4(&s, &c, &sat, &sh) == 1 && s == (int)slot, "Fn get4 active");
             check(call_cs_get1(&v1) == 1 && v1 == (int)slot, "Fn get1 active");
+#ifndef A7_FL_HIDE_MENU_ENTRY
             check(get_value(0x7000, &menu_val) && menu_val == (int)slot, "Fn synced Creative Look menu");
+#else
+            (void)menu_val;
+#endif
         }
 
         /* Redundant Fn setValue5 on already-active slot 9 performs zero flash writes AND zero flicker */
@@ -792,7 +971,9 @@ void guest_main(void) {
               "stock B&W forwarded untouched to Sony ISP");
         verify_live_tables(0, &zero, zcurve, "stock B&W turned GFX LUT Off");
         check(call_cs_get7(&s, &b, &c, &sat, &sh, 98, 0) == 1 && s == 11 && b == 0, "Fn reports B&W (11)");
+#ifndef A7_FL_HIDE_MENU_ENTRY
         check(get_value(0x7000, &menu_val) && menu_val == 0, "Creative Look menu reports Off during B&W");
+#endif
 
         /* Switching from B&W (non-Standard) -> GFX Classic Chrome (3) calls orig_set5(0,0,0,0,0) directly! */
         unsigned set5_bw = mock_cs_set5_calls, pv_bw = preview_requests;
@@ -827,6 +1008,151 @@ void guest_main(void) {
         check(call_cs_get1(&v1) == 1 && v1 == 0, "anti-flicker get1 masks Neutral");
         mock_cs_isp_style = 0;
         mock_cycle_report.pending = 0;
+
+        /* Live View OSD ACT_IconColorMode vtable hook + GEN_Icon::setImage GOT hook tests */
+        {
+            static const uint32_t lcd_want[10] = {
+                0x0205c092u, 0x0205c093u, 0x0205c7afu, 0x0205c7b0u, 0x0205c7b1u,
+                0x0205c7b2u, 0x0205c094u, 0x0205c095u, 0x0205c096u, 0x0205c7b6u,
+            };
+            static const uint32_t evf_want[10] = {
+                0x020e828bu, 0x020e828cu, 0x020e828du, 0x020e828eu, 0x020e828fu,
+                0x020e8290u, 0x020e8291u, 0x020e8292u, 0x020e8293u, 0x020e8294u,
+            };
+            static const uint32_t info_want[10] = {
+                0x020ce09cu, 0x020ce09du, 0x0205c7afu, 0x0205c7b0u, 0x0205c7b1u,
+                0x0205c7b2u, 0x020ce09eu, 0x020ce09fu, 0x020ce0a0u, 0x0205c7b6u,
+            };
+            static const uint32_t lcd_m1_want[10] = {
+                0x0205c7adu, 0x0205c7aeu, 0x0205c7afu, 0x0205c7b0u, 0x0205c7b1u,
+                0x0205c7b2u, 0x0205c7b3u, 0x0205c7b4u, 0x0205c7b5u, 0x0205c7b6u,
+            };
+            typedef uintptr_t (*acm_cb_t)(void *, uintptr_t, uintptr_t, uintptr_t);
+            typedef void *(*acm_d1_t)(void *);
+            typedef void (*acm_d0_t)(void *);
+            uint32_t *acm_icon_field = (uint32_t *)((uint8_t *)mock_acm_ptr() + 0x1160u);
+            uint32_t *acm_layout_field = (uint32_t *)((uint8_t *)mock_acm_ptr() + 0x1174u);
+            uint32_t *acm_mode_field = (uint32_t *)((uint8_t *)mock_acm_ptr() + 0x1178u);
+
+            check(a7_fl_cs_hook_status()->acm_hook_active == 1, "ACT_IconColorMode vtable hooked");
+            check(mock_acm_vtable[61] != (uintptr_t)mock_orig_acm_s61 &&
+                  mock_acm_vtable[80] != (uintptr_t)mock_orig_acm_s80 &&
+                  mock_acm_vtable[31] != (uintptr_t)mock_orig_acm_s31 &&
+                  mock_acm_vtable[0]  != (uintptr_t)mock_orig_acm_d1 &&
+                  mock_acm_vtable[1]  != (uintptr_t)mock_orig_acm_d0, "all 5 ACM slots hooked");
+            check(mock_gen_got_slot != (uintptr_t)mock_orig_gen_set_image, "GEN_Icon::setImage GOT hooked");
+
+            /* Register ACM via slot 61 while slot 0 is active, then Sony emits @M00B #40 (0x0205c7ad). */
+            *acm_layout_field = 0u;
+            *acm_mode_field = 1u;
+            *acm_icon_field = 0u;
+            ((acm_cb_t)mock_acm_vtable[61])(mock_acm_ptr(), 0u, 0u, 0u);
+            check(a7_fl_cs_hook_status()->acm_tracked == 1, "slot 61 registered ACM instance");
+            check(mock_pas_set_calls == 0, "slot 61 leaves uninitialized icon_id untouched");
+
+            mock_acm_next_icon = 0x0205c7adu;
+            ((acm_cb_t)mock_acm_vtable[80])(mock_acm_ptr(), 0u, 0u, 0u);
+            check(a7_fl_cs_hook_status()->acm_last_family == 2, "slot 80 recorded LCD mode==1 family");
+            check(mock_pas_set_calls == 0, "slot 0 leaves Std icon untouched");
+
+            /* Direct GFX-to-GFX transitions with ZERO @M00B #40 update Live View icon immediately! */
+            for (int sl = 1; sl <= 9; sl++) {
+                mock_pas_set_calls = 0;
+                check(call_cs_set5(sl, 0, 0, 0, 0) == 1, "ACM refresh select GFX slot");
+                check(mock_pas_set_calls == 1 && mock_pas_last_target == mock_acm_main_pas() &&
+                      mock_pas_last_icon == lcd_m1_want[sl] && *acm_icon_field == lcd_m1_want[sl],
+                      "GFX switch updates ACM Live View icon with zero @M00B #40");
+
+                /* Timer expiry (slot 31) where Sony recomputes Std must be remapped back to GFX. */
+                mock_pas_set_calls = 0;
+                mock_acm_next_icon = 0x0205c7adu;
+                ((acm_cb_t)mock_acm_vtable[31])(mock_acm_ptr(), 0u, 0u, 0u);
+                check(mock_pas_set_calls == 1 && mock_pas_last_icon == lcd_m1_want[sl] &&
+                      *acm_icon_field == lcd_m1_want[sl],
+                      "slot 31 timer expiry preserves GFX icon");
+
+                /* GOT[0x8e4ce0] hook fast-paths LCD mode==0/1, EVF, and Info. */
+                call_gen_set_image(mock_gen_icon_obj, 0x0205c092u, 0u);
+                check(mock_icon_drawn == lcd_want[sl] && mock_icon_drawn_target == mock_gen_icon_obj && mock_icon_flag == 0u,
+                      "LCD mode==0 Live View icon matches GFX slot");
+                call_gen_set_image(mock_acm_main_gen(), 0x0205c7adu, 0u);
+                check(mock_icon_drawn == lcd_m1_want[sl] && mock_icon_drawn_target == mock_acm_main_gen(),
+                      "LCD mode==1 Live View icon matches GFX slot");
+                /* Unrelated Fn Menu PAS_Icon & ACT_IconColorMode sub-icons MUST stay untouched! */
+                call_gen_set_image(mock_fn_gen_ptr(), 0x0205c7adu, 0u);
+                check(mock_icon_drawn == 0x0205c7adu, "Fn Menu PAS_Icon Std tile untouched");
+                call_gen_set_image(mock_acm_sub_gen(), 0x0205c7adu, 0u);
+                check(mock_icon_drawn == 0x0205c7adu, "ACT_IconColorMode sub-icon untouched");
+                call_gen_set_image(mock_gen_icon_obj, 0x020e828bu, 0u);
+                check(mock_icon_drawn == evf_want[sl], "EVF Live View icon matches GFX slot");
+                call_gen_set_image(mock_gen_icon_obj, 0x020ce09cu, 0u);
+                check(mock_icon_drawn == info_want[sl], "Info Display icon matches GFX slot (Clear avoids blank)");
+                call_gen_set_image(mock_gen_icon_obj, 0x020ca0a8u, 0u);
+                check(mock_icon_drawn == info_want[sl], "Alt Display icon matches GFX slot");
+            }
+
+            /* EVF and Info family updates on slot 80 + direct GFX switch */
+            mock_acm_next_icon = 0x020e828bu;
+            ((acm_cb_t)mock_acm_vtable[80])(mock_acm_ptr(), 0u, 0u, 0u);
+            check(*acm_icon_field == evf_want[9], "EVF slot 80 remaps to AC");
+            mock_pas_set_calls = 0;
+            check(call_cs_set5(4, 0, 0, 0, 0) == 1, "EVF switch to CN");
+            check(mock_pas_set_calls == 1 && mock_pas_last_icon == evf_want[4], "EVF direct switch updates to CN");
+            mock_acm_next_icon = 0x020ce09cu;
+            ((acm_cb_t)mock_acm_vtable[80])(mock_acm_ptr(), 0u, 0u, 0u);
+            check(*acm_icon_field == info_want[4], "Info slot 80 remaps to CN");
+            mock_pas_set_calls = 0;
+            check(call_cs_set5(3, 0, 0, 0, 0) == 1, "Info switch to CC");
+            check(mock_pas_set_calls == 1 && mock_pas_last_icon == info_want[3], "Info direct switch avoids blank Clear");
+
+            /* Restore LCD mode==1 family, then switch GFX -> Standard (0): restores 0x0205c7ad with zero @M00B #40 */
+            mock_acm_next_icon = 0x0205c7adu;
+            ((acm_cb_t)mock_acm_vtable[80])(mock_acm_ptr(), 0u, 0u, 0u);
+            check(*acm_icon_field == lcd_m1_want[3], "LCD m1 slot 80 remaps to CC");
+            mock_pas_set_calls = 0;
+            check(call_cs_set5(0, 0, 0, 0, 0) == 1, "GFX -> Standard restores Std icon");
+            check(mock_pas_set_calls == 1 && mock_pas_last_icon == 0x0205c7adu && *acm_icon_field == 0x0205c7adu,
+                  "GFX -> Standard restored 0x0205c7ad immediately");
+
+            /* Style Box (0x01070762 != 0) must not be treated as neutral Standard by cs_isp_state() */
+            mock_cs_isp_style = 0;
+            mock_cs_isp_box = 2;
+            unsigned pv_box = preview_requests, set5_box = mock_cs_set5_calls;
+            check(call_cs_set5(5, 0, 0, 0, 0) == 1, "exit Style Box 2 to GFX RA");
+            check(mock_cs_set5_calls == set5_box + 1 && preview_requests == pv_box,
+                  "Style Box 2 uses direct orig_set5 instead of SetColorDepth pulse");
+            check(call_cs_set5(0, 0, 0, 0, 0) == 1, "back to Standard after Box test");
+
+            /* Non-Standard icon on slot 80 (Autumn) clears family and is never overwritten */
+            mock_acm_next_icon = 0x0205c7b7u;
+            ((acm_cb_t)mock_acm_vtable[80])(mock_acm_ptr(), 0u, 0u, 0u);
+            check(*acm_icon_field == 0x0205c7b7u, "non-Standard Autumn icon untouched on Live View");
+            mock_pas_set_calls = 0;
+            check(call_cs_set5(2, 0, 0, 0, 0) == 1, "select EB while Autumn icon shown");
+            check(mock_pas_set_calls == 0 && *acm_icon_field == 0x0205c7b7u, "Autumn icon not clobbered before @M00B #40");
+            check(call_cs_set5(0, 0, 0, 0, 0) == 1, "return to Standard");
+
+            /* Bare GEN_Icon Std (0x0205c7ad), Fn orange Std, and Playback MUST stay untouched! */
+            call_gen_set_image(mock_gen_icon_obj, 0x0205c7adu, 0u);
+            check(mock_icon_drawn == 0x0205c7adu, "Bare GEN_Icon Std icon untouched");
+            call_gen_set_image(mock_gen_icon_obj, 0x0205c9ebu, 0u);
+            check(mock_icon_drawn == 0x0205c9ebu, "Fn Menu orange Std icon untouched");
+            call_gen_set_image(mock_gen_icon_obj, 0x0205c076u, 0u);
+            check(mock_icon_drawn == 0x0205c076u, "Playback icon untouched");
+
+            /* Pre-attach fallback via GOT[0x8e4ce0] auto-tracks ACM */
+            ((acm_d1_t)mock_acm_vtable[0])(mock_acm_ptr());
+            check(a7_fl_cs_hook_status()->acm_tracked == 0, "slot 0 D1 destructor untracks ACM");
+            check(call_cs_set5(6, 0, 0, 0, 0) == 1, "select VV for pre-attach GOT test");
+            mock_acm_attached = 0;
+            call_gen_set_image(mock_acm_main_gen(), 0x0205c7adu, 0u);
+            check(mock_icon_drawn == lcd_m1_want[6] && a7_fl_cs_hook_status()->acm_tracked == 1,
+                  "LCD mode==1 pre-attach GOT auto-tracks and remaps to VV");
+            mock_acm_attached = 1;
+            ((acm_d0_t)mock_acm_vtable[1])(mock_acm_ptr());
+            check(a7_fl_cs_hook_status()->acm_tracked == 0, "slot 1 D0 destructor untracks ACM");
+            check(call_cs_set5(0, 0, 0, 0, 0) == 1, "return to Standard after ACM tests");
+        }
 
         /* Standard (0) pass-through with Sony sliders forwards (c, s, sh) untouched */
         check(call_cs_set5(0, 0, 2, -1, 1) == 1, "Standard pass-through with Sony sliders");

@@ -63,6 +63,10 @@ def calibrate(rows):
     def stable(r):
         return r.samples >= 5 and r.end - r.start >= 250
 
+    # On ILCE-7M3 4.04, getStillShootingStatus() (bit 64) latches to 1 after the
+    # first shutter press and stays set across idle live view until Playback.
+    ui_mask = ~64
+
     indices = [i for i, r in enumerate(rows) if stable(r)]
     holds = [rows[i] for i in indices]
     matches = []
@@ -71,7 +75,7 @@ def calibrate(rows):
         base = sweep[0]
         if (UNKNOWN in base.context or base.exposure <= 0 or base.layer < 0 or
                 base.iso_code not in (11, 59) or
-                any(r.context != base.context or r.blocked or r.automatic or
+                any(r.context != base.context or (r.blocked & ui_mask) or r.automatic or
                     r.iso != 100 or r.iso_code != base.iso_code for r in sweep)):
             continue
         pairs = [r.pair for r in sweep[:19]]
@@ -86,7 +90,7 @@ def calibrate(rows):
         raise ValueError('Need one repeatable M / ISO 100 sweep from -3 to +3 and back, then 0 and +1 click')
     positions, base, after = matches[0]
     controls = rows[after:]
-    live = [r for r in controls if stable(r) and not r.blocked]
+    live = [r for r in controls if stable(r) and not (r.blocked & ui_mask)]
     if any(r.pair != positions[10] for r in live):
         raise ValueError('The switch pair changed during the parked +1 click controls')
     idle = [r for r in live if r.context == base.context]
@@ -96,15 +100,17 @@ def calibrate(rows):
                UNKNOWN not in r.context and r.layer >= 0 and r.lock == base.lock and
                r.capture == base.capture for r in live):
         raise ValueError('Missing other exposure mode control')
-    for bit, name in [(1, 'menu'), (2, 'Fn'), (8, 'playback'), (16, 'movie')]:
+    for bit, name in [(1, 'menu'), (8, 'playback'), (16, 'movie')]:
         if not any(r.blocked & bit for r in controls):
             raise ValueError('Missing ' + name + ' control')
+    if not any(r.blocked & 2 for r in rows):
+        raise ValueError('Missing Fn control')
     if not any(r.mode == base.mode and r.lock not in (UNKNOWN, base.lock) and
-               r.capture == base.capture and not r.blocked and r.pair == positions[10]
+               r.capture == base.capture and not (r.blocked & ui_mask) and r.pair == positions[10]
                for r in controls):
         raise ValueError('Missing half-press control')
     if not any(r.mode == base.mode and r.capture not in (UNKNOWN, base.capture)
-               and r.blocked & 64 and r.pair == positions[10] for r in controls):
+               and not (r.blocked & ui_mask) and r.pair == positions[10] for r in controls):
         raise ValueError('Missing active shutter control')
     return positions, base.context
 

@@ -35,9 +35,11 @@
 extern void a7_custom_posix_io(struct a7_custom_io*);
 static struct a7_custom_session custom;
 static a7_menu_attachment custom_imports[A7_FL_MODULE_PARENTS];
+#ifndef A7_FL_HIDE_MENU_ENTRY
 static a7_menu_node *custom_pointers[A7_FL_MODULE_PARENTS][66];
-static unsigned custom_attached;
 static int custom_mode(void);
+#endif
+static unsigned custom_attached;
 #endif
 #ifdef A7_FL_FILM_CONTROLS
 #if !defined(A7_FL_CAPTURE_CONTROLS) || !defined(A7_FL_LEICA_LOOK) || !defined(A7_FL_LOOK_BANKS) || !defined(A7_FL_SAVE_DIALOG)
@@ -62,23 +64,25 @@ static int custom_mode(void);
 #error Bind the import menu title to a verified locale resource
 #endif
 #define A7_FL_SD_IMPORT_ID 0x7012
+#ifndef A7_FL_HIDE_MENU_ENTRY
 static unsigned sd_generation,sd_selected,sd_length;
 static struct a7_sd_api sd_api;
 static struct a7_sd_list sd_files,sd_scratch;
 static unsigned char sd_bytes[A7_SD_BYTES],sd_expected[A7_SD_BYTES];
 static void *sd_handle;
 #ifdef A7_FL_GFX_DIAL_OBSERVE
-static int (*dial_seek)(void *,long,int);
+static int (*dial_seek)(void *,int64_t,int);
 static unsigned (*dial_write)(const void *,unsigned,unsigned,void *);
 #endif
 #ifdef A7_FL_SD_TEST
 void a7_fl_sd_test_api(const struct a7_sd_api *api){sd_api=*api;sd_handle=(void*)1;}
 #ifdef A7_FL_GFX_DIAL_OBSERVE
-void a7_fl_sd_test_writer(int (*seek)(void *,long,int),
+void a7_fl_sd_test_writer(int (*seek)(void *,int64_t,int),
                           unsigned (*write)(const void *,unsigned,unsigned,void *)) {
     dial_seek = seek;
     dial_write = write;
 }
+#endif
 #endif
 #endif
 #endif
@@ -246,6 +250,7 @@ static int custom_start(void){
  module.control.committed=module.control.preference=custom.effective;
  module.control.dirty=0;return 0;
 }
+#ifndef A7_FL_HIDE_MENU_ENTRY
 static int custom_mode(void){return custom.ready&&custom.working.active?(int)custom.working.active:module.control.preference.enabled;}
 static const char *custom_name(uint32_t id){
  if(!custom.ready||id<A7_FL_CUSTOM_TITLE_FIRST)return 0;
@@ -257,6 +262,7 @@ static int custom_refresh_nodes(void){
   if(!native_adjust_custom_visible(&module.trees[j],custom.working.count,A7_FL_CUSTOM_TITLE_FIRST,custom.working.hidden_builtin))return -1;
  return 0;
 }
+#endif
 #endif
 static void snapshot(int error) {
     module.status.last_error=error;module.status.parents=module.attached;
@@ -395,6 +401,7 @@ int a7_fl_configure_menu(const struct a7_fl_platform *p) {
     if(!verify_parents()){*old=before;return leave(A7_FL_MODULE_PARENT);}
     return leave(0);
 }
+#ifndef A7_FL_HIDE_MENU_ENTRY
 static int accept_applied(void *unused,unsigned field,int value) {(void)unused;(void)field;(void)value;return 1;}
 static void save_feedback(uint32_t title) {
     for(unsigned j=0;j<module.platform.parent_count;j++)
@@ -435,6 +442,10 @@ static int synchronize(void) {
     }
     return 1;
 }
+#else
+static int synchronize(void) { return 1; }
+static void save_feedback(uint32_t title) { (void)title; }
+#endif
 #if defined(A7_FL_FUJI_GFX9) && defined(A7_FL_CS_HOOK)
 static int cs_str_eq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -490,7 +501,9 @@ static unsigned cs_isp_state(void) {
     for (unsigned i = 0; i < 4; i++) {
         if (a->size(ids[i]) != 1 || a->read(ids[i], &v[i]) != 1) return flags;
     }
-    if (v[0] == 1u) flags |= A7_CS_ISP_STYLE_STD;
+    uint8_t box = 0;
+    int box_ok = (a->size(0x1070762u) == 1 && a->read(0x1070762u, &box) == 1);
+    if (v[0] == 1u && box_ok && box == 0u) flags |= A7_CS_ISP_STYLE_STD;
     if (v[1] == 0u && v[2] == 0u && v[3] == 0u) flags |= A7_CS_ISP_NEUTRAL;
     return flags;
 }
@@ -507,9 +520,9 @@ static int cs_switch_slot(int slot) {
     }
 #ifdef A7_FL_GFX_DIAL
     if (from_dial) {
-        /* Avoid committing an unfinished menu edit. The last three GFX looks
-         * are named seeds, so an imported recipe at the same index is invalid. */
-        if (!module.status.installed || module.control.dirty)
+        /* Avoid committing an unfinished menu edit. Do not require module.status.installed
+         * so the exposure dial works immediately from cold boot and when Creative Look is hidden. */
+        if (module.control.dirty)
             return leave(A7_FL_MODULE_EVENT);
 #ifdef A7_FL_CUSTOM_LOOKS
         if (!custom.ready || custom.fault || custom.dirty ||
@@ -535,7 +548,7 @@ static int cs_switch_slot(int slot) {
                 module.control.dirty = module.control.dirty || custom.dirty;
                 rc = commit_checked();
             }
-            if (!rc && module.status.installed) {
+            if (!rc && module.attached) {
                 if (!synchronize()) { module.status.fault = 1; rc = A7_FL_MODULE_NODES; }
                 else save_feedback(0x0204ef85);
             }
@@ -567,7 +580,7 @@ static int cs_switch_slot(int slot) {
         if (!rc) rc = film_change(&next);
     }
     if (!rc) rc = commit_checked();
-    if (!rc && module.status.installed) {
+    if (!rc && module.attached) {
         if (!synchronize()) { module.status.fault = 1; rc = A7_FL_MODULE_NODES; }
         else save_feedback(0x0204ef85);
     }
@@ -581,6 +594,7 @@ int a7_fl_dial_input(const struct a7_fl_dial_sample *sample) {
 }
 #endif
 #endif
+#ifndef A7_FL_HIDE_MENU_ENTRY
 static int model_read(void *unused,int id,int *value) {
     (void)unused;if(!module.status.installed||module.status.fault||!value)return 0;
     if(id==0x7000)return native_adjust_encode(&module.trees[0],id,
@@ -859,6 +873,7 @@ static int model_action(void *unused,int id) {
     return save_commit()==0;
 #endif
 }
+#endif
 static int rollback(void) {
     int error=0;
 #ifdef A7_FL_GFX_DIAL_NATIVE
@@ -982,6 +997,9 @@ static int initialize_color(void) {
         module.status.runtime_ready=0;
         return A7_FL_MODULE_MODEL;
     }
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    a7_dial_native_begin(module.platform.view_base,module.platform.readable,module.platform.opaque);
+#endif
 #endif
     return 0;
 #else
@@ -1072,6 +1090,13 @@ int a7_fl_install_prepared(uintptr_t view_base,void *view_manager) {
     module.platform.view_manager=view_manager;
     int rc=initialize_color();
     if(rc){if(module.runtime.initialized)module.status.fault=1;return leave(rc);}
+#ifdef A7_FL_HIDE_MENU_ENTRY
+    module.status.installed=1;
+#ifdef A7_FL_GFX_DIAL_NATIVE
+    a7_dial_native_begin(module.platform.view_base,module.platform.readable,module.platform.opaque);
+#endif
+    return leave(0);
+#else
     struct a7_fl_preference preference=module.control.preference;
     NativeAdjustSpec specs[NATIVE_ADJUST_FIELDS];
     for(unsigned f=0;f<8;f++) {
@@ -1193,6 +1218,7 @@ int a7_fl_install_prepared(uintptr_t view_base,void *view_manager) {
     a7_dial_native_begin(module.platform.view_base,module.platform.readable,module.platform.opaque);
 #endif
     return leave(0);
+#endif
 }
 int a7_fl_confirm(void) {
     if(!enter())return A7_FL_MODULE_BUSY;
@@ -1236,7 +1262,7 @@ int a7_fl_cancel(void) {
     rc=a7_fl_control_cancel(&module.control);
     if(rc)rc=reconcile_failed_color(rc);
 #endif
-    if(!rc&&!synchronize()){module.status.fault=1;rc=A7_FL_MODULE_NODES;}
+    if(!rc&&module.attached&&!synchronize()){module.status.fault=1;rc=A7_FL_MODULE_NODES;}
     if(!rc&&(old_mode!=module.control.preference.enabled ||
        (module.control.preference.enabled&&old_crc!=module.control.preference.candidate_crc)))rc=refresh_preview();
     return leave(rc);

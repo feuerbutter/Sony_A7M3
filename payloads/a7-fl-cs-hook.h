@@ -24,16 +24,26 @@ struct a7_fl_cs_hook_status {
     int last_error;
     uintptr_t singleton;
     uintptr_t orig_vtable;
+    uint8_t icon_stage;
+    uint8_t acm_hook_active;
+    uint8_t acm_tracked;
+    uint8_t acm_last_family;
+    uintptr_t got_cur;
 };
 
 int a7_fl_cs_hook_install(uintptr_t view_base, a7_cs_readable_fn readable, void *opaque,
                           a7_cs_get_slot_fn get_slot, a7_cs_set_slot_fn set_slot,
                           a7_cs_isp_state_fn isp_state, a7_cs_refresh_fn refresh_lv);
+int a7_fl_cs_hook_refresh_icon(void);
 int a7_fl_cs_hook_detach(void);
 const struct a7_fl_cs_hook_status *a7_fl_cs_hook_status(void);
 
 #ifdef A7_FL_CS_HOOK_TEST
 void a7_fl_cs_hook_test_getter(void *(*getter)(void));
+void a7_fl_cs_hook_test_gen_icon(uintptr_t *got_slot, void (*orig_set)(void *, uint32_t, uint32_t),
+                                 uintptr_t *disp_got_slot, void (*orig_set_disp)(void *, uint32_t),
+                                 void *(*get_parent)(const void *), uintptr_t pas_vt, uintptr_t acm_vt);
+void a7_fl_cs_hook_test_acm(uintptr_t *acm_vt, void (*pas_set)(void *, uint32_t));
 #endif
 
 #endif

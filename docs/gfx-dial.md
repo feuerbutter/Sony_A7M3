@@ -1,6 +1,12 @@
 # GFX looks on the exposure compensation dial
 
-**Experimental, awaiting physical measurements.** The optional 4.04 reader samples Sony's two exposure switch inputs. The [session trial](#session-trial) can learn their positions and use the Fn selector in a single supervised session. Physical switch values, thread affinity, SD export and actual Live View behaviour remain unverified. The default build keeps Fn v4 unchanged.
+**Calibrated exposure dial verified on hardware; v9 Live View badge and transition fixes awaiting camera test.** The optional 4.04 reader samples Sony's two exposure switch inputs. The calibrated candidate (`--gfx-dial-trace PATH`) runs from cold boot and can be built with `--hide-menu-entry` so looks are controlled via Creative Style (`Fn` + exposure dial). The default build keeps Fn v4 unchanged.
+
+## v9 Live View & transition notes
+
+- **Zero-flash 3DLUT refresh** ([`a7-fl-preview-cycle.c`](../payloads/a7-fl-preview-cycle.c)): pulses `SetColorDepth` (`ObjMsg(0x3100, 0x76aa)`, parameters `0x9a06..0x9a0b`, RED `0 -> +1 -> 0` over 50 ms) via `libObj.so` and pinned `libMWF.so` exports instead of bouncing `@M00B #38` (`SetColorMode`). `ColorMode` (`0x01070175`) stays on `Standard` with no `@M00B #40` redraw or style flash.
+- **Live View badge sync** ([`a7-fl-cs-hook.c`](../payloads/a7-fl-cs-hook.c)): hooks `ACT_IconColorMode`'s writable vtable (`view_base + 0x8c77a8`, slots `0, 1, 31, 61, 80`) to track instances, update `acm + 0x1160`, and call `PAS_Icon::setIconId(acm + 0x1c0, target)` on Sony callbacks and every GFX/Standard switch, with a `GOT[0x8e4ce0]` fast-path for direct layout updates. Checks `0x01070762 == 0` in `cs_isp_state()` so Style Boxes 1–6 pass through untouched.
+- **Hardware input fixes**: acquires/releases `InfraInput` once per session instead of per poll tick, masks the latched `getStillShootingStatus()` bit (`A7_SHOOTING`, bit `64`) after the first shutter press (real presses remain blocked by `lock` and `capture`), and starts the dial service during cold-boot `initialize_color()`.
 
 ## Dial positions
 

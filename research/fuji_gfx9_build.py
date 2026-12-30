@@ -80,6 +80,8 @@ def main():
                     help='Preview refresh bounce duration in milliseconds (default 300; e.g. 50 for fast Fn switching)')
     ap.add_argument('--preview-temp-style', type=int, default=7,
                     help='Temporary @M00B #38 Creative Style code during refresh bounce (default 7=Clear; 4=Portrait, 3=Neutral)')
+    ap.add_argument('--hide-menu-entry', action='store_true',
+                    help='Hide Creative Look & Import from SD card in MENU; control looks purely via Creative Style (Fn + Exposure Dial)')
     args = ap.parse_args()
     observe = args.gfx_dial_observe or args.gfx_dial_trial
     native = observe or args.gfx_dial_trace is not None
@@ -257,6 +259,10 @@ call_kernel_writer:
                 'SAVE_DIALOG PREVIEW_REFRESH SD_IMPORT CUSTOM_LOOKS SPATIAL_SETTINGS_ONLY').split()
     if args.fn_creative_style:
         features.append('CS_HOOK')
+    if args.hide_menu_entry:
+        if not args.fn_creative_style:
+            ap.error('--hide-menu-entry requires --fn-creative-style')
+        features.append('HIDE_MENU_ENTRY')
     if args.gfx_dial:
         sources.append('payloads/a7-fl-dial.c')
         features.append('GFX_DIAL')
@@ -384,6 +390,7 @@ call_kernel_writer:
         'module_bytes': target.stat().st_size,
         'look_count': 9,
         'fn_creative_style_hook': bool(args.fn_creative_style),
+        'hide_menu_entry': bool(args.hide_menu_entry),
         'preview_cycle_ms': args.preview_cycle_ms,
         'preview_temp_style': args.preview_temp_style,
         'looks': ['GFX ETERNA', 'GFX ETERNA-BB', 'GFX Classic Chrome', 'GFX Classic Neg.',

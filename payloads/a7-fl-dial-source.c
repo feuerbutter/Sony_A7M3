@@ -6,6 +6,7 @@ int a7_dial_bind(struct a7_dial_reader *r, void *obj, void *view, a7_dial_lookup
     if (!r || !obj || !view || !find) return 0;
 #define GET(field, library, name) do { r->field = find(library, name); if (!r->field) return 0; } while (0)
     GET(input_instance, obj, "_ZN10InfraInput11GetInstanceEv");
+    GET(input_release, obj, "_ZN10InfraInput15ReleaseInstanceEv");
     GET(cached, obj, "_ZN10InfraInput20GetPhyKeyStatusCacheEiP21_InfraInputPhyKeyData");
     GET(view_instance, view, "_ZN19CmnViewBigModelUtil11getInstanceEv");
     GET(top_layer, view, "_ZN19CmnViewBigModelUtil15getTopViewLayerEv");
@@ -59,8 +60,8 @@ static int same_pair(struct a7_dial_pair a, struct a7_dial_pair b) {
     return a.first == b.first && a.second == b.second;
 }
 
-int a7_dial_read(const struct a7_dial_reader *r, struct a7_dial_raw *raw) {
-    void *input = r->input_instance(), *view = r->view_instance();
+int a7_dial_read(const struct a7_dial_reader *r, void *input, struct a7_dial_raw *raw) {
+    void *view = r->view_instance();
     if (!input || !view) return 0;
     struct a7_dial_raw after;
     controls(r, input, view, raw);
@@ -70,7 +71,7 @@ int a7_dial_read(const struct a7_dial_reader *r, struct a7_dial_raw *raw) {
     if (raw->exposure == A7_KEY_UNKNOWN || raw->iso_code < 0 || raw->iso_code > 80) {
         /* A closed shooting model in playback can still supply UI evidence.
          * An incomplete reading must never become an eligible live sample. */
-        if (!raw->blocked) return 0;
+        if (!(raw->blocked & ~A7_SHOOTING)) return 0;
         raw->automatic = raw->iso = A7_KEY_UNKNOWN;
     } else {
         raw->automatic = r->auto_iso(raw->iso_code);
@@ -97,11 +98,15 @@ int a7_dial_profile_valid(const struct a7_dial_profile *p) {
     return 1;
 }
 
-/* Only a validated profile, measured in fixed ISO still M, can select a look. */
+/* Only a validated profile, measured in fixed ISO still M, can select a look.
+ * On ILCE-7M3 4.04, getStillShootingStatus() (A7_SHOOTING, bit 64) latches to 1
+ * after the first shutter press and remains set during idle live view until
+ * Playback. Real shutter presses are caught by lock and capture keys below. */
 int a7_dial_decode(const struct a7_dial_profile *p, const struct a7_dial_raw *s,
                    uint32_t ms, struct a7_fl_dial_sample *out) {
-    if (!p || !s || !out || s->blocked || s->mode != p->mode || s->exposure != p->exposure ||
-        s->layer != p->layer || s->lock != p->lock || s->capture != p->capture ||
+    if (!p || !s || !out || (s->blocked & ~A7_SHOOTING) || s->mode != p->mode ||
+        s->exposure != p->exposure || s->layer != p->layer ||
+        s->lock != p->lock || s->capture != p->capture ||
         s->automatic != 0 || s->iso_code <= 0 || s->iso_code == 58 ||
         s->iso_code > 80 || s->iso < 50 || s->iso > 204800) return 0;
     for (int i = 0; i < A7_DIAL_STOPS; ++i) {

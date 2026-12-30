@@ -27,6 +27,7 @@ struct a7_dial_profile {
 /* Native functions already provided by the camera's input and view libraries. */
 struct a7_dial_reader {
     void *(*input_instance)(void);
+    void (*input_release)(void);
     int (*cached)(void *, int, int32_t *);
     void *(*view_instance)(void);
     int (*top_layer)(void *);
@@ -40,7 +41,7 @@ struct a7_dial_reader {
 };
 typedef void *(*a7_dial_lookup)(void *, const char *);
 int a7_dial_bind(struct a7_dial_reader *, void *obj, void *view, a7_dial_lookup);
-int a7_dial_read(const struct a7_dial_reader *, struct a7_dial_raw *);
+int a7_dial_read(const struct a7_dial_reader *, void *input, struct a7_dial_raw *);
 int a7_dial_profile_valid(const struct a7_dial_profile *);
 int a7_dial_decode(const struct a7_dial_profile *, const struct a7_dial_raw *,
                    uint32_t ms, struct a7_fl_dial_sample *);
@@ -69,6 +70,7 @@ int a7_dial_start(const struct a7_dial_reader *, const struct a7_dial_clock *,
                   const struct a7_dial_profile *);
 void a7_dial_stop(void);
 int a7_dial_status(void);
+void a7_dial_diag_mark(uint32_t bits);
 int a7_dial_trace_copy(struct a7_dial_row *out, unsigned capacity);
 #ifdef A7_FL_GFX_DIAL_TRIAL
 /* Only observations made by the current session may supply the trial map. */
@@ -76,7 +78,7 @@ int a7_dial_learn(const struct a7_dial_row *, unsigned, struct a7_dial_profile *
 #endif
 #ifdef A7_FL_GFX_DIAL_OBSERVE
 struct a7_sd_api;
-int a7_dial_export(const struct a7_sd_api *, int (*seek)(void *,long,int),
+int a7_dial_export(const struct a7_sd_api *, int (*seek)(void *,int64_t,int),
                    unsigned (*write)(const void *,unsigned,unsigned,void *));
 #endif
 #ifdef A7_FL_GFX_DIAL_NATIVE

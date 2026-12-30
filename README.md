@@ -1,12 +1,12 @@
 # Sony α7 III · GFX Creative Look
 
-> **Exposure dial experiment · hardware test pending.** The [native trial](docs/gfx-dial.md#session-trial) learns all 19 positions in RAM and can switch between Standard and nine GFX looks during the same session. ARM tests use the original 4.04 cache and ISO functions with simulated switch readings. The [PC Remote test](docs/gfx-dial.md#live-pc-remote-comparison) explains why the selector needs physical readings. The `main` branch preserves working Fn v4.
+> **Exposure dial + smooth Live View update (v9) · hardware test pending for v9.** The [native dial](docs/gfx-dial.md) works on a physical ILCE-7M3 using a calibrated 19-position profile (with optional `--hide-menu-entry` so looks are controlled via Creative Style in `Fn` and the exposure dial, starting from cold boot). This branch also adds two v9 fixes awaiting camera confirmation: a single-frame `SetColorDepth` (`0x3100:0x76aa`, RED `0 -> +1 -> 0`) 3DLUT refresh replacing the `@M00B #38` style bounce to eliminate transition flashing, and direct `ACT_IconColorMode` vtable hooking (slots `0, 1, 31, 61, 80`) to keep the Live View Creative Style badge in sync without `@M00B #40`. The `main` branch preserves working Fn v4.
 >
-> **曝光补偿转盘实验** [机内试用版](docs/gfx-dial.md#session-trial)可在内存中学习 19 个转盘位置，同次开机即可试用标准和九种 GFX 外观。ARM 测试调用了 4.04 原厂按键缓存和 ISO 读取函数，转盘输入仍为模拟数据，尚待实机验证。主分支保留原有 Fn v4。
+> **曝光补偿转盘与无闪实时取景更新（v9）· v9 待实机验收。** [机内转盘](docs/gfx-dial.md)已在一台 ILCE-7M3 上通过校准的 19 档配置实机验证（支持可选 `--hide-menu-entry`，冷启动即生效，统一通过 `Fn` 创意风格与曝光补偿转盘切换）。本分支新增两项待实机确认的 v9 修复：使用单帧 `SetColorDepth`（`0x3100:0x76aa`，红通道 `0 -> +1 -> 0`）触发 3DLUT 刷新，替代 `@M00B #38` 临时风格跳变以消除切换闪烁；直接挂钩 `ACT_IconColorMode` 虚表（槽位 `0, 1, 31, 61, 80`）同步实时取景创意风格图标。主分支保留原有 Fn v4。
 
-**This fork preserves the working Fn v4 source for ILCE-7M3 firmware 4.04.** Select Creative Style in Fn to switch between Standard and nine GFX-inspired looks. Standard turns off the GFX treatment. The original menu and release notes below describe [the upstream project](https://github.com/robinshie/Sony_A7M3).
+**This fork tracks the ILCE-7M3 firmware 4.04 GFX Creative Look source.** Select Creative Style in Fn (or turn the calibrated exposure compensation dial in manual stills with fixed ISO) to switch between Standard and nine GFX-inspired looks. Standard turns off the GFX treatment. The original menu and release notes below describe [the upstream project](https://github.com/robinshie/Sony_A7M3).
 
-**本分支保存 Fn v4 创意外观源码。** 在 Fn 的「创意风格」中可以切换九种 GFX 模拟外观，选择「标准」即可关闭 GFX 效果。下方原项目的发布包不含本分支的改动。
+**本分支保存 ILCE-7M3 4.04 创意外观源码。** 在 Fn 的「创意风格」中（或在固定 ISO 的 M 档静态拍摄下旋转已校准的曝光补偿转盘）可以切换九种 GFX 模拟外观，选择「标准」即可关闭 GFX 效果。下方原项目的发布包不含本分支的改动。
 
 | Fn | Look | Fn | Look |
 | --- | --- | --- | --- |
@@ -18,11 +18,11 @@
 
 ### Scope and verification
 
-The Fn selector has been used on a camera. The offline rebuild from upstream commit `5dc649e` plus this source matched the working module byte for byte with the same private inputs. ARM QEMU exercised preview, both capture colour spaces, Fn selection, adjustment, SD import and deletion, Standard restore and simulated cold boot. Host storage and session tests passed with ASan and UBSan.
+The Fn selector (v4) and calibrated exposure compensation dial with Fn 2-letter labels (v7/v8) have been tested on a camera. For v9, ARM QEMU exercised preview, both capture colour spaces, Fn selection, `ACT_IconColorMode` vtable tracking and direct GFX/Standard/EVF/Info badge refresh (including Style Box `0x01070762` isolation), simulated cold boot, and the calibrated dial reader/selector. Host storage, session, dial parser, and `SetColorDepth` refresh-cycle tests passed with ASan and UBSan, and all 16 pinned prologues matched the 4.04 `viewUnified2.so`, `libObj.so`, and `libMWF.so` binaries.
 
-- [Colour models](payloads/a7-fl-fuji-models.h) contain the fitted coefficients. [Locale generation](research/fuji_gfx9_generate.py) covers English and Simplified Chinese. The [Fn selector](payloads/a7-fl-cs-hook.c) shares the [Creative Look runtime](payloads/a7-fl-module.c).
-- [Offline build and tests](research/fuji_gfx9_build.py) used `--fn-creative-style --preview-cycle-ms 50 --preview-temp-style 4`. They require ARM GCC, QEMU, Clang, a local 4.04 userspace tree and prepared lab inputs including calibration tables, fixture files and locale reports.
-- This source archive excludes personal data, camera backups, firmware, generated modules and local deployment changes. Keep private inputs and build outputs in the ignored `.lab/` directory. The inherited installer and release links below do not distribute this version.
+- [Colour models](payloads/a7-fl-fuji-models.h) contain the fitted coefficients. [Locale generation](research/fuji_gfx9_generate.py) covers English and Simplified Chinese. The [Fn selector & Live View badge hook](payloads/a7-fl-cs-hook.c), [zero-flash `SetColorDepth` refresh](payloads/a7-fl-preview-cycle.c), and [dial service](payloads/a7-fl-dial-service.c) share the [Creative Look runtime](payloads/a7-fl-module.c). [Bootstrap](payloads/a7-fl-bootstrap.c) permits `/usr/lib/libMWF.so` address checks alongside `libObj.so`.
+- [Offline build and tests](research/fuji_gfx9_build.py) support `--fn-creative-style`, `--hide-menu-entry`, `--preview-cycle-ms 50`, and one dial option (`--gfx-dial`, `--gfx-dial-observe`, `--gfx-dial-trial`, or `--gfx-dial-trace PATH`). They require ARM GCC, QEMU, Clang, a local 4.04 userspace tree and prepared lab inputs including calibration tables, fixture files and locale reports.
+- This source archive excludes personal data, camera backups, dial traces, firmware, generated modules and local deployment changes. Keep private inputs and build outputs in the ignored `.lab/` directory. The inherited installer and release links below do not distribute this version.
 
 ---
 
